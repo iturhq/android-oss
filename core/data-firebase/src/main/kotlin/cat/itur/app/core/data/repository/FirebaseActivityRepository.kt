@@ -553,10 +553,13 @@ private fun IturActivityDTO.toDomain(
     canonicalState: CanonicalParticipantState = CanonicalParticipantState(),
 ): IturActivity {
     val organizerUserId = UserId(organizerId)
-    val participantUserIds = participantIds.map { UserId(it) }
-    val signalEligibleIds = (
-        participantUserIds + canonicalState.memberIds.map(::UserId)
-        ).toSet() - organizerUserId
+    val participantUserIds = (
+        listOf(organizerId) + participantIds + canonicalState.memberIds
+        )
+        .filter(String::isNotBlank)
+        .distinct()
+        .map(::UserId)
+    val signalEligibleIds = participantUserIds.toSet() - organizerUserId
     val signals = attentionRequests
         .map { UserId(it) }
         .filter { it in signalEligibleIds }
