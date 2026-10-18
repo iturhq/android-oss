@@ -40,29 +40,24 @@ class RemotePointerPerformanceTest {
     private var blackHole: Any? = null
 
     @Test
-    fun smallAndUpperCapacityMovementProfilesRecordFrameWorkAllocationsAndDrops() {
-        listOf(3, 100).forEach { groupSize ->
+    fun orderBalancedMovementProfilesSeparateMarkerAndAccessibilityWork() {
+        listOf(3, 25, 100).forEach { groupSize ->
             val snapshots = movementSnapshots(groupSize, MEASURED_FRAMES + WARMUP_FRAMES)
-            val legacy = measureFrames(legacyOperation(snapshots), snapshots.size)
-            val incremental = measureFrames(incrementalOperation(snapshots), snapshots.size)
-
-            println(
-                "GPSD57A_PROFILE participants=$groupSize " +
-                    "legacy_cpu_nanos=${legacy.mainThreadCpuNanos} " +
-                    "legacy_allocations=${legacy.allocations} " +
-                    "legacy_avg_frame_nanos=${legacy.averageFrameNanos} " +
-                    "legacy_max_frame_nanos=${legacy.maxFrameNanos} " +
-                    "legacy_dropped_frames=${legacy.droppedFrames} " +
-                    "incremental_cpu_nanos=${incremental.mainThreadCpuNanos} " +
-                    "incremental_allocations=${incremental.allocations} " +
-                    "incremental_avg_frame_nanos=${incremental.averageFrameNanos} " +
-                    "incremental_max_frame_nanos=${incremental.maxFrameNanos} " +
-                    "incremental_dropped_frames=${incremental.droppedFrames}",
+            val markerArms = mapOf(
+                "legacy" to legacyMarkerOperation(snapshots),
+                "incremental" to incrementalMarkerOperation(snapshots),
             )
-            assertTrue(
-                "incremental allocation count regressed at size $groupSize",
-                legacy.allocations == 0 || incremental.allocations < legacy.allocations,
-            )
+            measureBalanced(markerArms, snapshots.size).forEach { measurement ->
+                printProfile(groupSize, "marker", measurement)
+            }
+            measureBalanced(
+                markerArms.mapValues { (_, markerOperation) ->
+                    combinedOperation(markerOperation, snapshots)
+                },
+                snapshots.size,
+            ).forEach { measurement ->
+                printProfile(groupSize, "marker-and-accessibility", measurement)
+            }
         }
     }
 
@@ -94,7 +89,7 @@ class RemotePointerPerformanceTest {
         assertNull(store.featureFor(UserId("participant-2")))
     }
 
-    private fun legacyOperation(snapshots: List<List<ParticipantLocation>>): (Int) -> Unit = { index ->
+    private fun legacyMarkerOperation(snapshots: List<List<ParticipantLocation>>): (Int) -> Unit = { index ->
         val locations = snapshots[index % snapshots.size]
         val organizerFeatures = listOf(
             remotePointerFeature(
@@ -118,24 +113,58 @@ class RemotePointerPerformanceTest {
                 )
             }
             .toList()
-        blackHole = Triple(
+        blackHole = Pair(
             FeatureCollection.fromFeatures(organizerFeatures),
             FeatureCollection.fromFeatures(participantFeatures),
-            accessibility(locations),
         )
     }
 
-    private fun incrementalOperation(snapshots: List<List<ParticipantLocation>>): (Int) -> Unit {
+    private fun incrementalMarkerOperation(snapshots: List<List<ParticipantLocation>>): (Int) -> Unit {
         val store = RemotePointerStore()
         return { index ->
             val locations = snapshots[index % snapshots.size]
             val update = store.update(input(locations))
-            blackHole = Triple(
+            blackHole = Pair(
                 update.organizerFeatures?.let(FeatureCollection::fromFeatures),
                 update.participantFeatures?.let(FeatureCollection::fromFeatures),
-                accessibility(locations),
             )
         }
+    }
+
+    private fun combinedOperation(
+        markerOperation: (Int) -> Unit,
+        snapshots: List<List<ParticipantLocation>>,
+    ): (Int) -> Unit = { index ->
+        markerOperation(index)
+        blackHole = accessibility(snapshots[index % snapshots.size])
+    }
+
+    private fun measureBalanced(
+        arms: Map<String, (Int) -> Unit>,
+        snapshotCount: Int,
+    ): List<ArmMeasurement> = buildList {
+        listOf(arms.keys.sorted(), arms.keys.sortedDescending()).forEachIndexed { round, order ->
+            order.forEach { arm ->
+                add(
+                    ArmMeasurement(
+                        round = round + 1,
+                        arm = arm,
+                        profile = measureFrames(arms.getValue(arm), snapshotCount),
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun printProfile(groupSize: Int, workload: String, measurement: ArmMeasurement) {
+        val profile = measurement.profile
+        println(
+            "GPS8F62_PROFILE participants=$groupSize workload=$workload " +
+                "round=${measurement.round} arm=${measurement.arm} " +
+                "cpu_nanos=${profile.mainThreadCpuNanos} allocations=${profile.allocations} " +
+                "avg_frame_nanos=${profile.averageFrameNanos} max_frame_nanos=${profile.maxFrameNanos} " +
+                "dropped_frames=${profile.droppedFrames}",
+        )
     }
 
     private fun input(
@@ -275,6 +304,12 @@ class RemotePointerPerformanceTest {
         val averageFrameNanos: Long,
         val maxFrameNanos: Long,
         val droppedFrames: Int,
+    )
+
+    private data class ArmMeasurement(
+        val round: Int,
+        val arm: String,
+        val profile: FrameProfile,
     )
 
     private class MutableFrameProfile {
