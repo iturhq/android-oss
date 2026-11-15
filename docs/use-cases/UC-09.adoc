@@ -13,7 +13,7 @@
 * App is in the Idle state (any user — anonymous or registered).
 * Camera permission is already granted; denial behavior is covered by UC-10.
 * An ongoing activity with ID `AAAABBBBCCCCDDDDEEEE` exists and is joinable.
-* A QR code encoding `https://itur.cat/activity/AAAABBBBCCCCDDDDEEEE` is available for scanning.
+* A QR code encoding `https://itur.cat/t/itur/a/AAAABBBBCCCCDDDDEEEE` is available for scanning.
 
 == Steps
 
@@ -69,4 +69,4 @@
 == Data Requirements
 
 * An ongoing activity with ID `AAAABBBBCCCCDDDDEEEE` must exist, organized by a different user.
-* A QR code encoding `https://itur.cat/activity/AAAABBBBCCCCDDDDEEEE` must be available for the camera to scan.
+* A QR code encoding `https://itur.cat/t/itur/a/AAAABBBBCCCCDDDDEEEE` must be available for the camera to scan.

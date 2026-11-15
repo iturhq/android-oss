@@ -15,6 +15,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.res.stringResource
 import androidx.core.content.ContextCompat
 import cat.itur.app.core.domain.id.IturActivityId
+import cat.itur.app.core.domain.id.IturActivityLink
 import cat.itur.app.feature.map.R
 import cat.itur.app.feature.map.ui.MapUiState.Ongoing
 import cat.itur.app.feature.map.ui.components.help.HelpOverlay
@@ -153,11 +154,35 @@ private fun joinScannedActivity(
     interaction: MapInteractionState,
     code: String,
 ) {
-    IturActivityId.from(code)?.let {
-        viewModel.joinActivity(activityId = it, context = context)
-        interaction.showQrScanSheet = false
+    when (val result = scannedActivityJoinResult(code)) {
+        is ScannedActivityJoinResult.Join -> {
+            viewModel.joinActivity(activityId = result.activityId, context = context)
+            interaction.showQrScanSheet = false
+        }
+
+        ScannedActivityJoinResult.UnsupportedTenant -> {
+            interaction.localMessage = "This activity belongs to an organisation this version of Itur doesn't support"
+            interaction.showQrScanSheet = false
+        }
+
+        ScannedActivityJoinResult.Invalid -> Unit
     }
 }
+
+internal sealed interface ScannedActivityJoinResult {
+    data class Join(val activityId: IturActivityId) : ScannedActivityJoinResult
+
+    data object UnsupportedTenant : ScannedActivityJoinResult
+
+    data object Invalid : ScannedActivityJoinResult
+}
+
+internal fun scannedActivityJoinResult(code: String): ScannedActivityJoinResult =
+    when (val link = IturActivityLink.from(code)) {
+        is IturActivityLink.DefaultTenant -> ScannedActivityJoinResult.Join(link.activityId)
+        is IturActivityLink.OtherTenant -> ScannedActivityJoinResult.UnsupportedTenant
+        IturActivityLink.NotActivityLink -> ScannedActivityJoinResult.Invalid
+    }
 
 @Composable
 private fun HelpSurface(interaction: MapInteractionState) {

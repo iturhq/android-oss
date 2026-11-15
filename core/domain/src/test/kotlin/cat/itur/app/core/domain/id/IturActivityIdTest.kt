@@ -61,6 +61,42 @@ class IturActivityIdTest {
     }
 
     @Test
+    fun `GIVEN valid default tenant links over http or https WHEN parsing THEN they round trip`() {
+        val id = IturActivityId(CORRECT_ACTIVITY_ID)
+
+        assertEquals(id, IturActivityId.from(id.url))
+        assertEquals(id, IturActivityId.from("http://itur.cat/t/itur/a/$CORRECT_ACTIVITY_ID"))
+    }
+
+    @Test
+    fun `GIVEN a well formed other tenant link WHEN parsing THEN it remains distinct`() {
+        assertEquals(
+            IturActivityLink.OtherTenant(IturTenantId("trail-club"), IturActivityId(CORRECT_ACTIVITY_ID)),
+            IturActivityLink.from("https://itur.cat/t/trail-club/a/$CORRECT_ACTIVITY_ID"),
+        )
+        assertNull(IturActivityId.from("https://itur.cat/t/trail-club/a/$CORRECT_ACTIVITY_ID"))
+    }
+
+    @Test
+    fun `GIVEN malformed or legacy links WHEN parsing THEN they are rejected`() {
+        val rejected = listOf(
+            "https://itur.cat/activity/$CORRECT_ACTIVITY_ID",
+            "https://itur.cat/activities/$CORRECT_ACTIVITY_ID",
+            "https://evil.example/?x=https://itur.cat/t/itur/a/$CORRECT_ACTIVITY_ID",
+            "https://example.com/t/itur/a/$CORRECT_ACTIVITY_ID",
+            "https://itur.cat/t/admin/a/$CORRECT_ACTIVITY_ID",
+            "https://itur.cat/t/-invalid/a/$CORRECT_ACTIVITY_ID",
+            "https://itur.cat/t/ITUR/a/$CORRECT_ACTIVITY_ID",
+            "https://itur.cat/t/itur/a/short",
+            "https://itur.cat/t/itur/a/abcdefghij012345678-",
+            "https://itur.cat/t/itur/a/$CORRECT_ACTIVITY_ID/extra",
+            "https://itur.cat/t/itur/a/$CORRECT_ACTIVITY_ID/",
+        )
+
+        rejected.forEach { assertEquals(IturActivityLink.NotActivityLink, IturActivityLink.from(it), it) }
+    }
+
+    @Test
     fun `GIVEN a valid activity ID WHEN converting to string THEN it returns the underlying value`() {
         assertEquals(CORRECT_ACTIVITY_ID, IturActivityId(CORRECT_ACTIVITY_ID).toString())
     }

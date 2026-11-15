@@ -227,5 +227,5 @@ internal fun String.isValidQrUrl(): Boolean {
 @Preview
 @Composable
 private fun PreviewQRImage() {
-    QRImage("https://itur.cat/activities/1234567890")
+    QRImage("https://itur.cat/t/itur/a/abcdefghij0123456789")
 }

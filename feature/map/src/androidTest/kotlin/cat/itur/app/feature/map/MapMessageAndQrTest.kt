@@ -71,7 +71,7 @@ class MapMessageAndQrTest {
             IturTheme {
                 Column {
                     QRImage("not a URL")
-                    QRImage("https://itur.cat/activities/test")
+                    QRImage("https://itur.cat/t/itur/a/abcdefghij0123456789")
                 }
             }
         }
