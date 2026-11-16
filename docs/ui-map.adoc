@@ -137,7 +137,7 @@ Opened by the organizer to show the activity join QR code.
 | `Scan this QR to join the activity`
 
 | QR image
-| `QRImage` composable; encodes `https://itur.cat/activity/{activityId}`
+| `QRImage` composable; encodes `https://itur.cat/t/itur/a/{activityId}`
 |===
 
 == Sheet: QR scanner
