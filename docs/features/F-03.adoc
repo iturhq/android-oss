@@ -31,7 +31,7 @@ Location updates begin automatically; the device's position is published to the 
 
 . From the Ongoing state (organiser), tap *Show QR*.
 . QR display bottom sheet appears.
-. QR code encodes `https://itur.cat/activity/{activityId}`.
+. QR code encodes `https://itur.cat/t/itur/a/{activityId}`.
 . Other devices can scan this code to join.
 . Tap outside the sheet or drag down to dismiss.
 
