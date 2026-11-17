@@ -15,6 +15,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -30,7 +31,9 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import cat.itur.app.core.domain.id.IturActivityId
 import cat.itur.app.core.domain.id.UserId
+import cat.itur.app.core.model.GpxTrack
 import cat.itur.app.core.model.ParticipantLocation
 import cat.itur.app.core.model.ParticipantSignal
 import kotlinx.coroutines.delay
@@ -45,19 +48,27 @@ import org.maplibre.android.maps.MapLibreMapOptions
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
 import org.maplibre.android.style.expressions.Expression
+import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.PropertyFactory.iconImage
 import org.maplibre.android.style.layers.PropertyFactory.iconOpacity
 import org.maplibre.android.style.layers.PropertyFactory.iconRotate
 import org.maplibre.android.style.layers.PropertyFactory.iconRotationAlignment
+import org.maplibre.android.style.layers.PropertyFactory.lineColor
+import org.maplibre.android.style.layers.PropertyFactory.lineWidth
 import org.maplibre.android.style.layers.SymbolLayer
 import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.geojson.Feature
 import org.maplibre.geojson.FeatureCollection
+import org.maplibre.geojson.LineString
+import org.maplibre.geojson.Point
 
 private const val ORGANIZER_LAYER = "organizer-layer"
 private const val ORGANIZER_SOURCE = "organizer-source"
 private const val PARTICIPANT_LAYER = "participants-layer"
 private const val PARTICIPANT_SOURCE = "participants-source"
+private const val GPX_TRACK_SOURCE = "gpx-track-source"
+private const val GPX_TRACK_LAYER = "gpx-track-layer"
+private const val GPX_TRACK_LINE_WIDTH = 4f
 private const val RECENCY_REFRESH_INTERVAL_MILLIS = 1_000L
 private const val MILLIS_PER_SECOND = 1_000L
 private const val CURRENT_MARKER_OPACITY = 1f
@@ -85,12 +96,14 @@ internal enum class LocationRecency {
 data class MapLibreViewInput(
     val styleUrl: String,
     val isActivityOngoing: Boolean,
+    val activityId: IturActivityId?,
     val locationPermissionGranted: Boolean,
     val currentUserId: UserId?,
     val organizerId: UserId?,
     val currentLocation: Location? = null,
     val participantLocations: List<ParticipantLocation>,
     val participantSignals: Map<UserId, ParticipantSignal> = emptyMap(),
+    val gpxTrack: GpxTrack? = null,
     val isDirectionOfTravel: Boolean = false,
 )
 
@@ -107,6 +120,7 @@ private data class MapLocationTrackingState(
     val isDirectionOfTravel: Boolean,
     val locationPermissionGranted: Boolean,
     val currentLocation: Location?,
+    val selfSignal: ParticipantSignal?,
     val styleLoaded: Boolean,
     val map: MapLibreMap?,
     val viewportHeight: Int,
@@ -122,6 +136,7 @@ private data class MapLocationTrackingState(
             isDirectionOfTravel = input.isDirectionOfTravel,
             locationPermissionGranted = input.locationPermissionGranted,
             currentLocation = input.currentLocation,
+            selfSignal = input.currentUserId?.let(input.participantSignals::get),
             styleLoaded = styleLoaded,
             map = map,
             viewportHeight = viewportHeight,
@@ -131,6 +146,7 @@ private data class MapLocationTrackingState(
 
 private data class MapMarkerState(
     val styleLoaded: Boolean,
+    val styleGeneration: Long,
     val map: MapLibreMap?,
     val nowMillis: Long,
     val recencyThresholds: LocationRecencyThresholds,
@@ -146,6 +162,7 @@ private data class MapStyleCallbacks(
  * An implementation of the map view provided by MapLibre.
  */
 @Composable
+@Suppress("LongMethod")
 fun MapLibreView(
     input: MapLibreViewInput,
     modifier: Modifier = Modifier,
@@ -158,13 +175,11 @@ fun MapLibreView(
     val mapView = remember { MapViewHost.create(context) }
     var mapLibreMap by remember { mutableStateOf<MapLibreMap?>(null) }
     var styleLoaded by remember { mutableStateOf(false) }
+    var styleGeneration by remember { mutableLongStateOf(0L) }
     var locationComponent by remember { mutableStateOf<LocationComponent?>(null) }
     var mapViewportHeight by remember { mutableStateOf(0) }
-    val accessibilityDescription = input.participantLocations
-        .filter { it.userId != input.currentUserId }
-        .joinToString(", ", prefix = "Participant locations. ") {
-            it.accessibleAge(nowMillis, recencyThresholds)
-        }
+    val remotePointerStore = remember { RemotePointerStore() }
+    val accessibilityDescription = input.accessibilityDescription(nowMillis, recencyThresholds)
     MapViewHost.UpdateRecencyClock { nowMillis = it }
 
     MapRenderingCallbacks(mapView, callbacks.onStyleLoadFailed, callbacks.onStyleLoadSucceeded)
@@ -180,9 +195,13 @@ fun MapLibreView(
         mapView = mapView,
         context = context,
         styleUrl = input.styleUrl,
+        gpxTrack = input.gpxTrack,
         callbacks = MapStyleCallbacks(
             onMapAvailable = { mapLibreMap = it },
-            onStyleLoaded = { styleLoaded = true },
+            onStyleLoaded = {
+                styleGeneration++
+                styleLoaded = true
+            },
             onMapReady = callbacks.onMapReady,
         ),
     )
@@ -190,13 +209,16 @@ fun MapLibreView(
         input = input,
         state = MapMarkerState(
             styleLoaded = styleLoaded,
+            styleGeneration = styleGeneration,
             map = mapLibreMap,
             nowMillis = nowMillis,
             recencyThresholds = recencyThresholds,
         ),
         mapView = mapView,
         accessibilityDescription = accessibilityDescription,
+        store = remotePointerStore,
     )
+    GpxOverlay.Effect(input.gpxTrack, styleLoaded, styleGeneration, mapLibreMap)
 
     MapViewHost.Content(
         mapView = mapView,
@@ -282,6 +304,7 @@ private fun MapLocationComponentEffect(
         state.isDirectionOfTravel,
         state.locationPermissionGranted,
         state.currentLocation,
+        state.selfSignal,
         state.styleLoaded,
         state.map,
         state.viewportHeight,
@@ -299,6 +322,18 @@ private fun MapLocationComponentEffect(
             }
             component.isLocationComponentEnabled = state.isActivityOngoing
             if (state.isActivityOngoing) state.currentLocation?.let(component::forceLocationUpdate)
+            val selfPointer = pointerPresentation(
+                role = PointerRole.SELF,
+                signal = state.selfSignal,
+                directional = true,
+            )
+            component.applyStyle(
+                LocationComponentOptions.builder(context)
+                    .foregroundDrawable(selfPointer.drawable)
+                    .foregroundDrawableStale(selfPointer.drawable)
+                    .pulseEnabled(true)
+                    .build(),
+            )
             component.setCameraMode(
                 if (state.isActivityOngoing && state.isDirectionOfTravel) {
                     CameraMode.TRACKING_GPS
@@ -330,12 +365,14 @@ private object MapStyleInitializer {
         mapView: MapView,
         context: Context,
         styleUrl: String,
+        gpxTrack: GpxTrack?,
         callbacks: MapStyleCallbacks,
     ) {
-        LaunchedEffect(Unit) {
+        LaunchedEffect(styleUrl) {
             mapView.getMapAsync { map ->
                 callbacks.onMapAvailable(map)
                 map.setStyle(styleUrl) { style ->
+                    addGpxTrackLayer(style, gpxTrack)
                     addMapMarkers(style, context)
                     addMapMarkerLayers(style)
                     configureMapGestures(map)
@@ -346,8 +383,23 @@ private object MapStyleInitializer {
         }
     }
 
+    private fun addGpxTrackLayer(style: Style, track: GpxTrack?) {
+        style.addSource(
+            GeoJsonSource(
+                GPX_TRACK_SOURCE,
+                FeatureCollection.fromFeatures(GpxOverlay.featuresFor(track)),
+            ),
+        )
+        style.addLayer(
+            LineLayer(GPX_TRACK_LAYER, GPX_TRACK_SOURCE).withProperties(
+                lineColor("#D81B60"),
+                lineWidth(GPX_TRACK_LINE_WIDTH),
+            ),
+        )
+    }
+
     private fun addMapMarkers(style: Style, context: Context) {
-        PointerRole.entries.forEach { role ->
+        listOf(PointerRole.ORGANIZER, PointerRole.OTHER).forEach { role ->
             listOf(null, ParticipantSignal.DELAYED, ParticipantSignal.NEEDS_HELP).forEach { signal ->
                 listOf(true, false).forEach { directional ->
                     val pointer = pointerPresentation(role, signal, directional)
@@ -394,6 +446,30 @@ private object MapStyleInitializer {
     }
 }
 
+internal object GpxOverlay {
+    @Composable
+    fun Effect(track: GpxTrack?, styleLoaded: Boolean, styleGeneration: Long, map: MapLibreMap?) {
+        LaunchedEffect(track, styleLoaded, styleGeneration, map) {
+            if (!styleLoaded) return@LaunchedEffect
+            map?.style?.getSourceAs<GeoJsonSource>(GPX_TRACK_SOURCE)?.setGeoJson(
+                FeatureCollection.fromFeatures(featuresFor(track)),
+            )
+        }
+    }
+
+    internal fun featuresFor(track: GpxTrack?): List<Feature> = track?.lines.orEmpty().mapNotNull(::featureForLine)
+
+    private fun featureForLine(line: cat.itur.app.core.model.GpxLine): Feature? {
+        if (line.points.size < 2) return null
+        val stride = (line.points.size / MAX_DRAWN_POINTS_PER_LINE).coerceAtLeast(1)
+        val points = line.points.filterIndexed { index, _ -> index % stride == 0 }.toMutableList()
+        if (points.last() != line.points.last()) points += line.points.last()
+        return Feature.fromGeometry(LineString.fromLngLats(points.map { Point.fromLngLat(it.longitude, it.latitude) }))
+    }
+
+    private const val MAX_DRAWN_POINTS_PER_LINE = 5_000
+}
+
 private object MapMarkers {
     @Composable
     fun Effect(
@@ -401,60 +477,50 @@ private object MapMarkers {
         state: MapMarkerState,
         mapView: MapView,
         accessibilityDescription: String,
+        store: RemotePointerStore,
     ) {
         LaunchedEffect(
+            input.activityId,
+            input.currentUserId,
+            input.organizerId,
             input.participantLocations,
             input.participantSignals,
             state.styleLoaded,
+            state.styleGeneration,
             state.map,
             state.nowMillis,
             state.recencyThresholds,
         ) {
+            val update = store.update(
+                RemotePointerInput(
+                    activityId = input.activityId,
+                    currentUserId = input.currentUserId,
+                    organizerId = input.organizerId,
+                    locations = input.participantLocations,
+                    signals = input.participantSignals,
+                    styleGeneration = state.styleGeneration,
+                    nowMillis = state.nowMillis,
+                    recencyThresholds = state.recencyThresholds,
+                ),
+            )
             state.map?.style?.takeIf { state.styleLoaded }?.let { style ->
-                if (updateOrganizerMarker(style, input, state)) {
-                    updateParticipantMarkers(style, input, state)
-                }
+                style.applyRemotePointerUpdate(update)
             }
             mapView.contentDescription = accessibilityDescription
         }
     }
 
-    private fun updateOrganizerMarker(style: Style, input: MapLibreViewInput, state: MapMarkerState): Boolean {
-        val source = style.getSourceAs<GeoJsonSource>(ORGANIZER_SOURCE) ?: return false
-        Log.d("MapLibreView", "Updating organiser feature collection")
-        input.participantLocations.firstOrNull { it.userId == input.organizerId }?.let { organizerLocation ->
-            source.setGeoJson(
-                FeatureCollection.fromFeature(
-                    remotePointerFeature(
-                        participantLocation = organizerLocation,
-                        role = PointerRole.ORGANIZER,
-                        signal = input.participantSignals[organizerLocation.userId],
-                        opacity = organizerLocation.markerOpacity(state.nowMillis, state.recencyThresholds),
-                        nowMillis = state.nowMillis,
-                    ),
-                ),
+    private fun Style.applyRemotePointerUpdate(update: RemotePointerUpdate) {
+        update.organizerFeatures?.let { features ->
+            Log.d("MapLibreView", "Updating organiser feature collection")
+            getSourceAs<GeoJsonSource>(ORGANIZER_SOURCE)?.setGeoJson(
+                FeatureCollection.fromFeatures(features),
             )
         }
-        return true
-    }
-
-    private fun updateParticipantMarkers(style: Style, input: MapLibreViewInput, state: MapMarkerState) {
-        style.getSourceAs<GeoJsonSource>(PARTICIPANT_SOURCE)?.let { source ->
+        update.participantFeatures?.let { features ->
             Log.d("MapLibreView", "Updating participant feature collection")
-            source.setGeoJson(
-                FeatureCollection.fromFeatures(
-                    input.participantLocations
-                        .filter { it.userId != input.organizerId && it.userId != input.currentUserId }
-                        .map { location ->
-                            remotePointerFeature(
-                                participantLocation = location,
-                                role = PointerRole.OTHER,
-                                signal = input.participantSignals[location.userId],
-                                opacity = location.markerOpacity(state.nowMillis, state.recencyThresholds),
-                                nowMillis = state.nowMillis,
-                            )
-                        },
-                ),
+            getSourceAs<GeoJsonSource>(PARTICIPANT_SOURCE)?.setGeoJson(
+                FeatureCollection.fromFeatures(features),
             )
         }
     }
@@ -523,7 +589,7 @@ internal fun ParticipantLocation.accessibleAge(
     }
 }
 
-private fun ParticipantLocation.markerOpacity(
+internal fun ParticipantLocation.markerOpacity(
     nowMillis: Long,
     thresholds: LocationRecencyThresholds,
 ): Float = when (recency(nowMillis, thresholds)) {

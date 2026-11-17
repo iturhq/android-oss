@@ -7,6 +7,7 @@ package cat.itur.app.feature.map
 
 import android.Manifest
 import android.content.Context
+import android.os.SystemClock
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
@@ -41,6 +42,8 @@ import org.junit.Test
 import org.maplibre.android.MapLibre
 import org.maplibre.android.WellKnownTileServer
 import javax.inject.Inject
+import kotlin.math.pow
+import android.graphics.Color as AndroidColor
 
 /**
  * Instrumented tests for [MapScreen], using [FakeLocationClient] (via [TestLocationModule])
@@ -198,6 +201,22 @@ class MapScreenTest {
     }
 
     @Test
+    fun mapSurfaceStartsBelowTheStatusBar() {
+        composeRule.waitForIdle()
+        val root = composeRule.onRoot().fetchSemanticsNode().boundsInRoot
+        val safeInsets = requireNotNull(
+            ViewCompat.getRootWindowInsets(composeRule.activity.window.decorView),
+        ).getInsets(
+            WindowInsetsCompat.Type.statusBars() or
+                WindowInsetsCompat.Type.displayCutout(),
+        )
+        val map = boundsOf("map_surface")
+
+        assertTrue(map.top >= root.top + safeInsets.top)
+        assertTrue(map.bottom >= root.bottom - 1f)
+    }
+
+    @Test
     fun ongoingControlsOccupyTopRightAndSeparateBottomLanes() {
         startAsOrganizer()
 
@@ -229,7 +248,7 @@ class MapScreenTest {
     fun ongoingGroupFitInsetsClearTheRenderedBottomLanes() {
         startAsOrganizer()
 
-        val map = boundsOf("persistent_map_surface")
+        val map = boundsOf("map_surface")
         val leftLane = union(boundsOf("recenter_fab"), boundsOf("zoom_group_fab"))
         val rightLane = union(boundsOf("show_qr_fab"), boundsOf("stop_activity_fab"))
         val insets = cameraFitInsets(
@@ -274,12 +293,30 @@ class MapScreenTest {
     @Test
     fun helpButtonIsAvailableInIdleState() {
         // Before signing in or starting anything -- help must not require an ongoing activity.
+        composeRule.waitForIdle()
+        SystemClock.sleep(750)
+        val mapPixels = renderedPixelStats()
         composeRule.onNodeWithTag("help_fab").assertIsDisplayed().performClick()
 
         composeRule.onNodeWithTag("help_overlay").assertIsDisplayed()
+        composeRule.waitForIdle()
+        SystemClock.sleep(500)
+        val overlayPixels = renderedPixelStats()
+        println("VPOL-C41E map pixels=$mapPixels, overlay pixels=$overlayPixels")
+        assertTrue(
+            "Help overlay must turn most rendered viewport samples dark while the baseline " +
+                "remains visibly non-dark; map=$mapPixels, overlay=$overlayPixels",
+            mapPixels.darkFraction < 0.45 && overlayPixels.darkFraction >= 0.65,
+        )
         composeRule.onNodeWithTag("help_overlay_hint", useUnmergedTree = true)
             .assertTextContains("Tap a label for more information", substring = true)
         composeRule.onNodeWithText("Join an activity by scanning its QR code").assertIsDisplayed()
+        assertHelpOverlaySafeAndReadable(
+            labelTags = listOf(
+                "help_label_text_join_activity_fab",
+                "help_label_text_sign_in_fab",
+            ),
+        )
         composeRule.onNodeWithTag("help_label_join_activity_fab", useUnmergedTree = true)
             .performSemanticsAction(SemanticsActions.OnClick)
         composeRule.onNodeWithTag("help_overlay").assertIsDisplayed()
@@ -295,6 +332,120 @@ class MapScreenTest {
         // Not signed in yet, so "sign in" is visible but "sign out" isn't -- the overlay must
         // describe only what's actually on screen.
         composeRule.onNodeWithText("Sign in to start or manage an activity").assertIsDisplayed()
+    }
+
+    private fun renderedPixelStats(): RenderedPixelStats {
+        val screenshot = checkNotNull(
+            InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot(),
+        )
+        return try {
+            var total = 0.0
+            var darkSamples = 0
+            var samples = 0
+            for (xStep in 2..18) {
+                for (yStep in 2..18) {
+                    val pixel = screenshot.getPixel(
+                        screenshot.width * xStep / 20,
+                        screenshot.height * yStep / 20,
+                    )
+                    val luma = 0.2126 * AndroidColor.red(pixel) +
+                        0.7152 * AndroidColor.green(pixel) +
+                        0.0722 * AndroidColor.blue(pixel)
+                    total += luma
+                    if (luma <= 85.0) darkSamples++
+                    samples++
+                }
+            }
+            RenderedPixelStats(
+                averageLuma = total / samples,
+                darkFraction = darkSamples.toDouble() / samples,
+            )
+        } finally {
+            screenshot.recycle()
+        }
+    }
+
+    private data class RenderedPixelStats(
+        val averageLuma: Double,
+        val darkFraction: Double,
+    )
+
+    private fun assertHelpOverlaySafeAndReadable(labelTags: List<String>) {
+        val root = composeRule.onRoot().fetchSemanticsNode().boundsInRoot
+        val safeInsets = requireNotNull(
+            ViewCompat.getRootWindowInsets(composeRule.activity.window.decorView),
+        ).getInsets(
+            WindowInsetsCompat.Type.systemBars() or
+                WindowInsetsCompat.Type.displayCutout(),
+        )
+        val hint = boundsOf("help_overlay_hint", useUnmergedTree = true)
+        val chromeClearance = with(composeRule.activity.resources.displayMetrics) {
+            72f * density
+        }
+        assertTrue(
+            "Help hint $hint overlaps safe drawing bounds $safeInsets inside root $root",
+            hint.top >= root.top + safeInsets.top &&
+                hint.left >= root.left + safeInsets.left &&
+                hint.right <= root.right - safeInsets.right,
+        )
+        assertTrue(
+            "Help hint $hint overlaps the persistent 48dp top app chrome inside its " +
+                "16dp edge lane plus 8dp gap; root=$root, safeInsets=$safeInsets",
+            hint.left >= root.left + safeInsets.left + chromeClearance &&
+                hint.right <= root.right - safeInsets.right - chromeClearance,
+        )
+
+        labelTags.forEach { tag ->
+            val contrast = renderedContrastRatio(tag)
+            println("VPOL-53A5 $tag rendered contrast=$contrast")
+            assertTrue(
+                "Rendered Help label $tag contrast $contrast is below 4.5:1",
+                contrast >= 4.5,
+            )
+        }
+    }
+
+    private fun renderedContrastRatio(tag: String): Double {
+        val bounds = boundsOf(tag, useUnmergedTree = true)
+        val screenshot = checkNotNull(
+            InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot(),
+        )
+        return try {
+            val luminances = buildList {
+                for (
+                x in bounds.left.toInt().coerceAtLeast(0) until
+                    bounds.right.toInt().coerceAtMost(screenshot.width)
+                ) {
+                    for (
+                    y in bounds.top.toInt().coerceAtLeast(0) until
+                        bounds.bottom.toInt().coerceAtMost(screenshot.height)
+                    ) {
+                        add(relativeLuminance(screenshot.getPixel(x, y)))
+                    }
+                }
+            }.sorted()
+            check(luminances.isNotEmpty()) { "No rendered pixels inside $tag bounds $bounds" }
+            val background = luminances[luminances.size / 2]
+            val foreground = luminances[(luminances.lastIndex * 99) / 100]
+            val brightFraction = luminances.count { it >= 0.75 }.toDouble() / luminances.size
+            assertTrue(
+                "Rendered Help label $tag has no stable bright glyph pixels: $brightFraction",
+                brightFraction >= 0.005,
+            )
+            (foreground + 0.05) / (background + 0.05)
+        } finally {
+            screenshot.recycle()
+        }
+    }
+
+    private fun relativeLuminance(pixel: Int): Double {
+        fun linear(channel: Int): Double {
+            val value = channel / 255.0
+            return if (value <= 0.04045) value / 12.92 else ((value + 0.055) / 1.055).pow(2.4)
+        }
+        return 0.2126 * linear(AndroidColor.red(pixel)) +
+            0.7152 * linear(AndroidColor.green(pixel)) +
+            0.0722 * linear(AndroidColor.blue(pixel))
     }
 
     @Test
@@ -346,7 +497,7 @@ class MapScreenTest {
             .assertIsDisplayed()
     }
 
-    private fun boundsOf(tag: String) = composeRule.onNodeWithTag(tag)
+    private fun boundsOf(tag: String, useUnmergedTree: Boolean = false) = composeRule.onNodeWithTag(tag, useUnmergedTree = useUnmergedTree)
         .fetchSemanticsNode().boundsInRoot
 
     private fun assertContains(

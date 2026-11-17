@@ -62,6 +62,7 @@ android {
         debug {
             applicationIdSuffix = ".debug"
             isDebuggable = true
+            enableAndroidTestCoverage = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -94,6 +95,7 @@ dependencies {
     implementation(projects.core.domain)
     implementation(projects.core.model)
     implementation(projects.core.data)
+    implementation(projects.core.dataApi)
     implementation(projects.core.ui)
     implementation(projects.feature.map)
 //    implementation(projects.feature.join)
@@ -119,16 +121,20 @@ dependencies {
     // Third-party license attribution screen (AOSS-386B).
     implementation(libs.play.services.oss.licenses)
 
-    // Observability is linked only by the production-backed variants.
+    // Production variants initialize observability; local still carries the perf runtime
+    // because the plugin instruments shared code used by its debug APK.
     "prodImplementation"(platform(libs.firebase.bom))
     "prodImplementation"(libs.firebase.crashlytics.ktx)
     "prodImplementation"(libs.firebase.perf.ktx)
+    "localImplementation"(platform(libs.firebase.bom))
+    "localImplementation"(libs.firebase.perf.ktx)
 
     testImplementation(libs.kotlin.test)
     testImplementation(libs.kotlin.test.junit)
     testImplementation(libs.junit.junit)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
+    androidTestImplementation(libs.androidx.test.rules)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.ui.test.junit4)
 

@@ -15,7 +15,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
-private const val SAMPLE_URL = "https://itur.cat/activities/abcdefghij0123456789"
+private const val SAMPLE_URL = "https://itur.cat/t/itur/a/abcdefghij0123456789"
 
 /**
  * ZXing's own encoder ([QRCodeWriter]) is a plain-JVM class with no Android dependency, so these
@@ -109,7 +109,7 @@ class QRImageTest {
 
     @Test
     fun `GIVEN an http URL WHEN validating THEN it is valid`() {
-        assertTrue("http://itur.cat/activities/abcdefghij0123456789".isValidQrUrl())
+        assertTrue("http://itur.cat/t/itur/a/abcdefghij0123456789".isValidQrUrl())
     }
 
     @Test
@@ -125,22 +125,22 @@ class QRImageTest {
 
     @Test
     fun `GIVEN a scheme-relative URL WHEN validating THEN it is invalid`() {
-        assertFalse("itur.cat/activities/abcdefghij0123456789".isValidQrUrl())
+        assertFalse("itur.cat/t/itur/a/abcdefghij0123456789".isValidQrUrl())
     }
 
     @Test
     fun `GIVEN a non-http scheme WHEN validating THEN it is invalid`() {
-        assertFalse("ftp://itur.cat/activities/abcdefghij0123456789".isValidQrUrl())
+        assertFalse("ftp://itur.cat/t/itur/a/abcdefghij0123456789".isValidQrUrl())
         assertFalse("javascript:alert(1)".isValidQrUrl())
     }
 
     @Test
     fun `GIVEN an http URL with no host WHEN validating THEN it is invalid`() {
-        assertFalse("http:///activities/abcdefghij0123456789".isValidQrUrl())
+        assertFalse("http:///t/itur/a/abcdefghij0123456789".isValidQrUrl())
     }
 
     @Test
     fun `GIVEN a syntactically malformed URI WHEN validating THEN it is invalid`() {
-        assertFalse("https://itur.cat/activities/ abcdefghij".isValidQrUrl())
+        assertFalse("https://itur.cat/t/itur/a/ abcdefghij".isValidQrUrl())
     }
 }

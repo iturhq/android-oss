@@ -5,17 +5,23 @@
 
 package cat.itur.app.feature.map
 
+import androidx.compose.ui.test.assertContentDescriptionEquals
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.dp
+import cat.itur.app.core.model.ParticipantSignal
 import cat.itur.app.core.ui.theme.IturTheme
 import cat.itur.app.feature.map.ui.components.map.IdleState
 import cat.itur.app.feature.map.ui.components.map.OngoingState
 import cat.itur.app.feature.map.ui.components.map.OngoingStateActions
+import cat.itur.app.feature.map.ui.components.map.ParticipantSignalStatus
 import cat.itur.app.feature.map.ui.components.map.UserFABs
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -204,5 +210,138 @@ class ServiceAwareControlsTest {
 
         composeRule.onNodeWithTag("recenter_fab").assertIsNotSelected()
         composeRule.onNodeWithTag("zoom_group_fab").assertIsSelected()
+    }
+
+    @Test
+    fun participantWithoutSignalCanReportDelayedOrNeedsHelp() {
+        setOngoingParticipantContent(OngoingState(isOrganizer = false))
+
+        composeRule.onNodeWithTag("safety_delayed_fab").assertIsEnabled()
+        composeRule.onNodeWithTag("hail_organiser_fab").assertIsEnabled()
+        composeRule.onNodeWithTag("safety_ok_fab").assertDoesNotExist()
+        composeRule.onNodeWithTag("participant_signal_confirmation").assertDoesNotExist()
+    }
+
+    @Test
+    fun participantSignalRemainsVisiblyConfirmedAfterMutation() {
+        setOngoingParticipantContent(
+            OngoingState(isOrganizer = false, selfSignal = ParticipantSignal.NEEDS_HELP),
+        )
+
+        composeRule.onNodeWithTag("participant_signal_confirmation")
+            .assertIsDisplayed()
+            .assertTextEquals(
+                "Help request shared",
+                "The organiser and group can see your red alert.",
+            )
+    }
+
+    @Test
+    fun organizerSeesPersistentNamedStatusSummary() {
+        setOngoingParticipantContent(
+            OngoingState(
+                isOrganizer = true,
+                participantSignals = listOf(
+                    ParticipantSignalStatus("Aina", ParticipantSignal.NEEDS_HELP),
+                    ParticipantSignalStatus("Biel", ParticipantSignal.DELAYED),
+                ),
+            ),
+        )
+
+        composeRule.onNodeWithTag("organizer_signal_alert")
+            .assertIsDisplayed()
+            .assertTextEquals(
+                "Participant needs help",
+                "Needs help: Aina",
+                "Delayed: Biel",
+            )
+    }
+
+    @Test
+    fun delayedParticipantCanEscalateOrClearButCannotRepeatDelayed() {
+        setOngoingParticipantContent(
+            OngoingState(isOrganizer = false, selfSignal = ParticipantSignal.DELAYED),
+        )
+
+        val okay = composeRule.onNodeWithTag("safety_ok_fab")
+            .assertIsDisplayed()
+            .assertIsEnabled()
+            .assertContentDescriptionEquals("I'm okay")
+            .fetchSemanticsNode().boundsInRoot
+        val delayed = composeRule.onNodeWithTag("safety_delayed_fab")
+            .assertIsDisplayed()
+            .assertIsNotEnabled()
+            .assertContentDescriptionEquals("I'm stopping; go ahead")
+            .fetchSemanticsNode().boundsInRoot
+        val needsHelp = composeRule.onNodeWithTag("hail_organiser_fab")
+            .assertIsDisplayed()
+            .assertIsEnabled()
+            .assertContentDescriptionEquals("I need help; converge on me")
+            .fetchSemanticsNode().boundsInRoot
+        val stop = composeRule.onNodeWithTag("stop_activity_fab")
+            .fetchSemanticsNode().boundsInRoot
+        val rightLane = composeRule.onNodeWithTag("map_zone_r")
+            .fetchSemanticsNode().boundsInRoot
+        val minimumTouchTarget = with(composeRule.density) { 48.dp.toPx() }
+
+        assertTrue(okay.top < delayed.top && delayed.top < needsHelp.top && needsHelp.top < stop.top)
+        listOf(okay, delayed, needsHelp).forEach { bounds ->
+            assertTrue(bounds.width >= minimumTouchTarget && bounds.height >= minimumTouchTarget)
+            assertTrue(bounds.left >= rightLane.left && bounds.right <= rightLane.right)
+        }
+    }
+
+    @Test
+    fun redParticipantCanOnlyClearSignal() {
+        setOngoingParticipantContent(
+            OngoingState(isOrganizer = false, selfSignal = ParticipantSignal.NEEDS_HELP),
+        )
+
+        composeRule.onNodeWithTag("safety_delayed_fab").assertIsNotEnabled()
+        composeRule.onNodeWithTag("hail_organiser_fab").assertIsNotEnabled()
+        composeRule.onNodeWithTag("safety_ok_fab").assertIsEnabled()
+    }
+
+    @Test
+    fun inFlightSignalUpdateDisablesEverySignalAction() {
+        setOngoingParticipantContent(
+            OngoingState(
+                isOrganizer = false,
+                selfSignal = ParticipantSignal.DELAYED,
+                participantSignalUpdateInFlight = true,
+            ),
+        )
+
+        composeRule.onNodeWithTag("safety_delayed_fab").assertIsNotEnabled()
+        composeRule.onNodeWithTag("hail_organiser_fab").assertIsNotEnabled()
+        composeRule.onNodeWithTag("safety_ok_fab").assertIsNotEnabled()
+    }
+
+    @Test
+    fun organizerDoesNotSeeParticipantSignalActions() {
+        setOngoingParticipantContent(OngoingState(isOrganizer = true))
+
+        composeRule.onNodeWithTag("safety_delayed_fab").assertDoesNotExist()
+        composeRule.onNodeWithTag("hail_organiser_fab").assertDoesNotExist()
+        composeRule.onNodeWithTag("safety_ok_fab").assertDoesNotExist()
+    }
+
+    private fun setOngoingParticipantContent(presentation: OngoingState) {
+        composeRule.setContent {
+            IturTheme {
+                OngoingState(
+                    actions = OngoingStateActions(
+                        onStopRequested = {},
+                        onQrRequested = {},
+                        onTrackUserRequested = {},
+                        onTrackGroupRequested = {},
+                        onOrientationToggleRequested = {},
+                        onParticipantSignalRequested = {},
+                        onHelpRequested = {},
+                    ),
+                    presentation = presentation,
+                )
+            }
+        }
     }
 }

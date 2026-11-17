@@ -15,7 +15,11 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -24,8 +28,11 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.window.Dialog
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
@@ -147,7 +154,7 @@ class CanonicalUseCasesTest {
             activities.initialLookupComplete.get()
         }
         waitForTag(readyTag ?: initialTag)
-        composeRule.onNodeWithTag("persistent_map_surface").assertIsDisplayed()
+        composeRule.onNodeWithTag("map_surface").assertIsDisplayed()
     }
 
     private fun waitForTag(tag: String) {
@@ -301,12 +308,18 @@ class CanonicalUseCasesTest {
         activities.replaceActivities(emptyList())
         launch()
         signIn()
+        val createGate = CompletableDeferred<Unit>()
+        activities.createGate = createGate
         activities.createFailure = "Activity creation failed"
 
         composeRule.onNodeWithTag("start_activity_fab").performClick()
+        waitForTag("map_preparation_container")
+        composeRule.onNodeWithTag("map_preparation_progress").assertIsDisplayed()
+        createGate.complete(Unit)
 
         composeRule.onNodeWithText("Activity creation failed").assertIsDisplayed()
-        composeRule.onNodeWithTag("persistent_map_surface").assertIsDisplayed()
+        composeRule.onNodeWithTag("map_preparation_container").assertDoesNotExist()
+        composeRule.onNodeWithTag("map_surface").assertIsDisplayed()
         composeRule.onNodeWithTag("start_activity_fab").assertIsDisplayed()
         composeRule.onNodeWithTag("show_qr_fab").assertDoesNotExist()
     }
@@ -588,7 +601,7 @@ class CanonicalUseCasesTest {
         activities.signalFailure = IllegalStateException("offline")
 
         composeRule.onNodeWithTag("safety_delayed_fab").performClick()
-        waitForText("Safety status could not be updated.")
+        waitForText("Your safety status could not be updated. Please try again. offline")
         assertEquals(
             null,
             activities.activity(TestFixtures.ONGOING_ACTIVITY_ID)
@@ -596,7 +609,7 @@ class CanonicalUseCasesTest {
                 ?.get(users.anonymous.id),
         )
         activities.signalFailure = null
-        composeRule.onNodeWithText("Try again").performClick()
+        composeRule.onNodeWithTag("safety_delayed_fab").assertIsEnabled().performClick()
         composeRule.waitUntil {
             activities.activity(TestFixtures.ONGOING_ACTIVITY_ID)
                 ?.participantSignals
@@ -618,7 +631,10 @@ class CanonicalUseCasesTest {
         )
 
         composeRule.onNodeWithTag("safety_delayed_fab").performClick()
-        waitForText("Safety status could not be updated.")
+        waitForText(
+            "Your safety status could not be updated. Please try again. " +
+                "Only a current participant can change their safety signal",
+        )
         assertEquals(
             null,
             activities.activity(TestFixtures.ONGOING_ACTIVITY_ID)
@@ -649,16 +665,15 @@ class CanonicalUseCasesTest {
             TestFixtures.ONGOING_ACTIVITY_ID,
             Broadcast("retry", "The route has changed", Date()),
         )
-        activities.broadcastFailure = IllegalStateException("temporarily offline")
+        activities.broadcastFailuresRemaining = 1
         launch(
             scanCode = TestFixtures.ONGOING_ACTIVITY_ID.url,
             broadcastPollIntervalMillis = 25L,
         )
         joinAsParticipant()
-        composeRule.waitUntil { activities.broadcastReadCount.get() > 0 }
+        composeRule.waitUntil { activities.broadcastReadCount.get() >= 2 }
         composeRule.onNodeWithText("Safety status could not be updated.").assertDoesNotExist()
 
-        activities.broadcastFailure = null
         waitForText("Alert: The route has changed")
     }
 
@@ -767,7 +782,7 @@ class CanonicalUseCasesTest {
 
         waitForText("The ongoing activity could not be resumed.")
         composeRule.onNodeWithText("The ongoing activity could not be resumed.").assertIsDisplayed()
-        composeRule.onNodeWithTag("persistent_map_surface").assertIsDisplayed()
+        composeRule.onNodeWithTag("map_surface").assertIsDisplayed()
         composeRule.onNodeWithText("Try again").performClick()
 
         waitForTag("show_qr_fab")
@@ -799,16 +814,49 @@ class CanonicalUseCasesTest {
         val createGate = CompletableDeferred<Unit>()
         activities.createGate = createGate
         composeRule.onNodeWithTag("start_activity_fab").performClick()
-        waitForText("Preparing activity...")
-        composeRule.onNodeWithTag("persistent_map_surface").assertIsDisplayed()
+        waitForText(composeRule.activity.getString(R.string.feature_map_preparing_activity))
+        composeRule.onNodeWithTag("map_preparation_container").assertIsDisplayed()
+        composeRule.onNodeWithTag("map_preparation_status").assertIsDisplayed()
+        composeRule.onNodeWithTag("map_preparation_progress").assert(
+            SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo),
+        )
+        val root = composeRule.onRoot().fetchSemanticsNode().boundsInRoot
+        val safeInsets = requireNotNull(
+            ViewCompat.getRootWindowInsets(composeRule.activity.window.decorView),
+        ).getInsets(
+            WindowInsetsCompat.Type.systemBars() or
+                WindowInsetsCompat.Type.displayCutout(),
+        )
+        val container = composeRule.onNodeWithTag("map_preparation_container")
+            .fetchSemanticsNode().boundsInRoot
+        val status = composeRule.onNodeWithTag(
+            "map_preparation_status",
+            useUnmergedTree = true,
+        )
+            .fetchSemanticsNode().boundsInRoot
+        val progress = composeRule.onNodeWithTag(
+            "map_preparation_progress",
+            useUnmergedTree = true,
+        )
+            .fetchSemanticsNode().boundsInRoot
+        assertTrue(container.left >= root.left + safeInsets.left)
+        assertTrue(container.right <= root.right - safeInsets.right)
+        assertTrue(container.bottom <= root.bottom - safeInsets.bottom)
+        assertTrue(
+            "Status $status must be vertically centred above progress $progress",
+            status.center.y < progress.center.y,
+        )
+        composeRule.onNodeWithTag("map_surface").assertIsDisplayed()
 
         createGate.complete(Unit)
         waitForTag("show_qr_fab")
-        composeRule.onNodeWithTag("persistent_map_surface").assertIsDisplayed()
+        composeRule.onNodeWithTag("map_surface").assertIsDisplayed()
+        composeRule.onNodeWithTag("map_preparation_container").assertDoesNotExist()
 
         composeRule.onNodeWithTag("stop_activity_fab").performClick()
+        composeRule.onNodeWithTag("confirm_stop_activity").performClick()
         waitForTag("join_activity_fab")
-        composeRule.onNodeWithTag("persistent_map_surface").assertIsDisplayed()
+        composeRule.onNodeWithTag("map_surface").assertIsDisplayed()
     }
 
     @Test
@@ -818,14 +866,17 @@ class CanonicalUseCasesTest {
         launch(
             initialTag = "hail_organiser_fab",
             recencyThresholds = LocationRecencyThresholds(
-                agingAfterMillis = 3_000L,
-                staleAfterMillis = 5_000L,
+                // API 29 may take several seconds to initialise MapLibre before the
+                // first semantics assertion. Keep the fixture current long enough
+                // to observe that state, then exercise the real clock transition.
+                agingAfterMillis = 15_000L,
+                staleAfterMillis = 20_000L,
             ),
         )
 
         composeRule.onNodeWithContentDescription("location is current", substring = true)
             .assertExists()
-        composeRule.waitUntil(timeoutMillis = 8_000L) {
+        composeRule.waitUntil(timeoutMillis = 25_000L) {
             composeRule.onAllNodesWithContentDescription(
                 "location is stale",
                 substring = true,

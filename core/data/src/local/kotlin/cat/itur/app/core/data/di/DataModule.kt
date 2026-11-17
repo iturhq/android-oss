@@ -5,19 +5,23 @@
 
 package cat.itur.app.core.data.di
 
+import android.content.Context
 import cat.itur.app.core.data.health.BackendHealthCheck
 import cat.itur.app.core.data.health.FirestoreBackendHealthCheck
 import cat.itur.app.core.data.repository.ActivityRepository
 import cat.itur.app.core.data.repository.FirebaseActivityRepository
 import cat.itur.app.core.data.repository.FirebaseLocationRepository
+import cat.itur.app.core.data.repository.GpxTrackRepository
 import cat.itur.app.core.data.repository.LocationRepository
 import cat.itur.app.core.data.repository.ParticipantSignalRepository
+import cat.itur.app.core.data.repository.PersistedGpxTrackRepository
 import cat.itur.app.core.data.repository.UserRepository
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.functions.FirebaseFunctions
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
+import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import dagger.multibindings.IntoSet
 import javax.inject.Singleton
@@ -69,4 +73,8 @@ object DataModule {
         firestore: FirebaseFirestore,
         userRepository: UserRepository,
     ): LocationRepository = FirebaseLocationRepository(firestore, userRepository)
+
+    @Provides
+    @Singleton
+    fun provideGpxTrackRepository(@ApplicationContext context: Context): GpxTrackRepository = PersistedGpxTrackRepository(context)
 }

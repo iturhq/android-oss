@@ -12,7 +12,7 @@
 
 * App is in the Idle state.
 * Camera permission is already granted.
-* A QR code encoding `https://itur.cat/activity/ZZZZZZZZZZZZZZZZZZZZ` is available for scanning.
+* A QR code encoding `https://itur.cat/t/itur/a/ZZZZZZZZZZZZZZZZZZZZ` is available for scanning.
 * No activity with ID `ZZZZZZZZZZZZZZZZZZZZ` exists.
 
 == Steps

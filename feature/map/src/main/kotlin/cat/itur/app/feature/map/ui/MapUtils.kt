@@ -30,7 +30,7 @@ private const val EARTH_RADIUS_METERS = 6_371_000.0
 private const val DEGREES_PER_HALF_TURN = 180.0
 private const val HALF_TURN = 2.0
 private const val MILLIS_PER_SECOND_DOUBLE = 1_000.0
-private const val SINGLE_LOCATION_ZOOM = 15.0
+internal const val SINGLE_LOCATION_ZOOM = 15.0
 
 internal data class RecentLocation(
     val latitude: Double,
