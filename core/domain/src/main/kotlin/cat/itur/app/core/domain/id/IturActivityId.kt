@@ -8,6 +8,12 @@ package cat.itur.app.core.domain.id
 import java.net.URI
 
 private const val ACTIVITY_LINK_HOST = "itur.cat"
+private const val ACTIVITY_LINK_PATH_SEGMENTS = 5
+private const val ROOT_PATH_INDEX = 0
+private const val TENANT_MARKER_INDEX = 1
+private const val TENANT_PATH_INDEX = 2
+private const val ACTIVITY_MARKER_INDEX = 3
+private const val ACTIVITY_PATH_INDEX = 4
 private val RESERVED_TENANTS = setOf("a", "t", "admin", "api", "www")
 
 @JvmInline
@@ -21,7 +27,10 @@ value class IturTenantId(val value: String) {
 
         fun from(value: String): IturTenantId? = value.takeIf(::isValid)?.let(::IturTenantId)
 
-        private fun isValid(value: String) = value.matches(Regex("[a-z][a-z0-9-]{1,31}")) && value !in RESERVED_TENANTS
+        private fun isValid(value: String): Boolean {
+            val matchesPattern = value.matches(Regex("[a-z][a-z0-9-]{1,31}"))
+            return matchesPattern && value !in RESERVED_TENANTS
+        }
     }
 }
 
@@ -33,23 +42,33 @@ sealed interface IturActivityLink {
     data object NotActivityLink : IturActivityLink
 
     companion object {
-        fun from(url: String): IturActivityLink {
-            val uri = runCatching { URI(url) }.getOrNull() ?: return NotActivityLink
-            if (uri.scheme?.lowercase() !in setOf("http", "https") ||
-                !uri.host.equals(ACTIVITY_LINK_HOST, ignoreCase = true) ||
-                uri.port != -1 ||
-                uri.userInfo != null
-            ) {
-                return NotActivityLink
-            }
+        fun from(url: String): IturActivityLink = runCatching { URI(url) }.getOrNull()
+            ?.takeIf(::isSupportedUri)
+            ?.let(::parsePath)
+            ?: NotActivityLink
 
-            val parts = uri.rawPath?.split('/') ?: return NotActivityLink
-            if (parts.size != 5 || parts[0].isNotEmpty() || parts[1] != "t" || parts[3] != "a") {
-                return NotActivityLink
+        private fun parsePath(uri: URI): IturActivityLink? {
+            val parts = uri.rawPath?.split('/')?.takeIf(::isActivityPath) ?: return null
+            val tenant = IturTenantId.from(parts[TENANT_PATH_INDEX])
+            val activityId = runCatching { IturActivityId(parts[ACTIVITY_PATH_INDEX]) }.getOrNull()
+            return if (tenant == null || activityId == null) {
+                null
+            } else if (tenant == IturTenantId.DEFAULT) {
+                DefaultTenant(activityId)
+            } else {
+                OtherTenant(tenant, activityId)
             }
-            val tenant = IturTenantId.from(parts[2]) ?: return NotActivityLink
-            val activityId = runCatching { IturActivityId(parts[4]) }.getOrNull() ?: return NotActivityLink
-            return if (tenant == IturTenantId.DEFAULT) DefaultTenant(activityId) else OtherTenant(tenant, activityId)
+        }
+
+        private fun isActivityPath(parts: List<String>): Boolean = parts.size == ACTIVITY_LINK_PATH_SEGMENTS &&
+            parts[ROOT_PATH_INDEX].isEmpty() &&
+            parts[TENANT_MARKER_INDEX] == "t" &&
+            parts[ACTIVITY_MARKER_INDEX] == "a"
+
+        private fun isSupportedUri(uri: URI): Boolean {
+            val supportedScheme = uri.scheme?.lowercase() in setOf("http", "https")
+            val supportedHost = uri.host?.equals(ACTIVITY_LINK_HOST, ignoreCase = true) == true
+            return supportedScheme && supportedHost && uri.port == -1 && uri.userInfo == null
         }
     }
 }
