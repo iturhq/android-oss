@@ -21,8 +21,7 @@ value class IturTenantId(val value: String) {
 
         fun from(value: String): IturTenantId? = value.takeIf(::isValid)?.let(::IturTenantId)
 
-        private fun isValid(value: String) =
-            value.matches(Regex("[a-z][a-z0-9-]{1,31}")) && value !in RESERVED_TENANTS
+        private fun isValid(value: String) = value.matches(Regex("[a-z][a-z0-9-]{1,31}")) && value !in RESERVED_TENANTS
     }
 }
 
@@ -40,7 +39,9 @@ sealed interface IturActivityLink {
                 !uri.host.equals(ACTIVITY_LINK_HOST, ignoreCase = true) ||
                 uri.port != -1 ||
                 uri.userInfo != null
-            ) return NotActivityLink
+            ) {
+                return NotActivityLink
+            }
 
             val parts = uri.rawPath?.split('/') ?: return NotActivityLink
             if (parts.size != 5 || parts[0].isNotEmpty() || parts[1] != "t" || parts[3] != "a") {
@@ -68,8 +69,7 @@ value class IturActivityId(override val value: String) : DomainId {
         /**
          * Extract the activity identifier from an activity URL.
          */
-        fun from(url: String): IturActivityId? =
-            (IturActivityLink.from(url) as? IturActivityLink.DefaultTenant)?.activityId
+        fun from(url: String): IturActivityId? = (IturActivityLink.from(url) as? IturActivityLink.DefaultTenant)?.activityId
     }
 }
 

@@ -23,10 +23,10 @@ import cat.itur.app.core.model.GpxTrack
 import cat.itur.app.core.model.Location
 import cat.itur.app.core.model.ParticipantLocation
 import cat.itur.app.core.ui.theme.IturTheme
+import cat.itur.app.feature.map.ui.components.map.LocationRecencyThresholds
 import cat.itur.app.feature.map.ui.components.map.MapLibreView
 import cat.itur.app.feature.map.ui.components.map.MapLibreViewCallbacks
 import cat.itur.app.feature.map.ui.components.map.MapLibreViewInput
-import cat.itur.app.feature.map.ui.components.map.LocationRecencyThresholds
 import cat.itur.app.feature.map.ui.components.map.RemotePointerInput
 import cat.itur.app.feature.map.ui.components.map.RemotePointerStore
 import dagger.hilt.android.testing.HiltAndroidRule
@@ -205,10 +205,14 @@ class MapReadyDeviceTest {
             var counts = -1 to -1
             InstrumentationRegistry.getInstrumentation().runOnMainSync {
                 val style = readyMap?.style
-                counts = (style?.getSourceAs<GeoJsonSource>(ORGANIZER_SOURCE)
-                    ?.querySourceFeatures(null)?.size ?: -1) to
-                    (style?.getSourceAs<GeoJsonSource>(PARTICIPANT_SOURCE)
-                        ?.querySourceFeatures(null)?.size ?: -1)
+                counts = (
+                    style?.getSourceAs<GeoJsonSource>(ORGANIZER_SOURCE)
+                        ?.querySourceFeatures(null)?.size ?: -1
+                    ) to
+                    (
+                        style?.getSourceAs<GeoJsonSource>(PARTICIPANT_SOURCE)
+                            ?.querySourceFeatures(null)?.size ?: -1
+                        )
             }
             return counts
         }
@@ -304,9 +308,7 @@ class MapReadyDeviceTest {
             return ids
         }
 
-        fun pointerSourceIds(): Pair<Set<String>, Set<String>> {
-            return sourceIds(ORGANIZER_SOURCE) to sourceIds(PARTICIPANT_SOURCE)
-        }
+        fun pointerSourceIds(): Pair<Set<String>, Set<String>> = sourceIds(ORGANIZER_SOURCE) to sourceIds(PARTICIPANT_SOURCE)
 
         fun awaitExpectedSourceIds() {
             val expected = expectedOrganizerIds to expectedParticipantIds

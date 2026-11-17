@@ -9,9 +9,9 @@ import android.Manifest
 import android.content.Context
 import android.view.View
 import android.view.ViewGroup
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.core.app.ApplicationProvider
@@ -36,8 +36,8 @@ import org.maplibre.android.MapLibre
 import org.maplibre.android.WellKnownTileServer
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapView
-import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.android.style.layers.Layer
+import org.maplibre.android.style.sources.GeoJsonSource
 import javax.inject.Inject
 import kotlin.time.Duration.Companion.seconds
 
@@ -174,7 +174,9 @@ class MapScreenPointerRecreationDeviceTest {
         var candidate: MapView? = null
         composeRule.waitUntil(timeoutMillis = 30.seconds.inWholeMilliseconds) {
             candidate = currentMapView()
-            candidate != null && candidate !== previous && candidate?.isAttachedToWindow == true &&
+            candidate != null &&
+                candidate !== previous &&
+                candidate?.isAttachedToWindow == true &&
                 candidate?.visibility == View.VISIBLE
         }
         return requireNotNull(candidate)
@@ -248,13 +250,12 @@ class MapScreenPointerRecreationDeviceTest {
         return diagnostic
     }
 
-    private fun viewModelDiagnostic(viewModel: MapViewModel): String =
-        "viewModel(currentUser=${viewModel.currentUser.value?.id?.value}, " +
-            "activity=${viewModel.ongoingActivityId.value?.value}, " +
-            "organizer=${viewModel.organizerId.value?.value}, " +
-            "participants=${viewModel.participantLocations.value.joinToString { location ->
-                "${location.userId.value}@${location.location.latitude},${location.location.longitude}"
-            }})"
+    private fun viewModelDiagnostic(viewModel: MapViewModel): String = "viewModel(currentUser=${viewModel.currentUser.value?.id?.value}, " +
+        "activity=${viewModel.ongoingActivityId.value?.value}, " +
+        "organizer=${viewModel.organizerId.value?.value}, " +
+        "participants=${viewModel.participantLocations.value.joinToString { location ->
+            "${location.userId.value}@${location.location.latitude},${location.location.longitude}"
+        }})"
 
     private fun sourceCount(map: MapLibreMap, sourceId: String): Int {
         var count = -1
@@ -264,9 +265,7 @@ class MapScreenPointerRecreationDeviceTest {
         return count
     }
 
-    private fun sourceCountOnMain(source: GeoJsonSource?): Int =
-        source?.querySourceFeatures(null)?.size ?: -1
+    private fun sourceCountOnMain(source: GeoJsonSource?): Int = source?.querySourceFeatures(null)?.size ?: -1
 
-    private fun ScenarioLocationRepository.getForActivityBlocking() =
-        kotlinx.coroutines.runBlocking { getForActivity(TestFixtures.ONGOING_ACTIVITY_ID) }
+    private fun ScenarioLocationRepository.getForActivityBlocking() = kotlinx.coroutines.runBlocking { getForActivity(TestFixtures.ONGOING_ACTIVITY_ID) }
 }
