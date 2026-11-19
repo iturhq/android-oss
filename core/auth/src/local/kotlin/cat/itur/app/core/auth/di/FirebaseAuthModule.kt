@@ -18,13 +18,12 @@ import dagger.multibindings.IntoSet
 @InstallIn(SingletonComponent::class)
 object FirebaseAuthModule {
 
-    // 10.0.2.2 is the loopback alias that routes to the host machine from an Android emulator.
-    private const val EMULATOR_HOST = "10.0.2.2"
-    private const val AUTH_EMULATOR_PORT = 9099
-
     @Provides
     fun provideFirebaseAuth(): FirebaseAuth = FirebaseAuth.getInstance().also {
-        it.useEmulator(EMULATOR_HOST, AUTH_EMULATOR_PORT)
+        it.useEmulator(
+            BuildConfig.FIREBASE_EMULATOR_HOST,
+            BuildConfig.FIREBASE_AUTH_EMULATOR_PORT.toInt(),
+        )
     }
 
     @Provides

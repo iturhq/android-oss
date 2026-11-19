@@ -13,6 +13,16 @@ android {
     namespace = "cat.itur.app.core.auth"
     compileSdk = 36
 
+    buildFeatures.buildConfig = true
+
+    val firebaseEmulatorHost = providers.gradleProperty("firebaseEmulatorHost").orElse("10.0.2.2").get()
+    val firebaseAuthPort = providers.gradleProperty("firebaseAuthPort").orElse("9099").get()
+
+    defaultConfig {
+        buildConfigField("String", "FIREBASE_EMULATOR_HOST", "\"$firebaseEmulatorHost\"")
+        buildConfigField("String", "FIREBASE_AUTH_EMULATOR_PORT", "\"$firebaseAuthPort\"")
+    }
+
     buildTypes {
         debug {
             enableUnitTestCoverage = true

@@ -13,6 +13,18 @@ android {
     namespace = "cat.itur.app.core.data"
     compileSdk = 36
 
+    buildFeatures.buildConfig = true
+
+    val firebaseEmulatorHost = providers.gradleProperty("firebaseEmulatorHost").orElse("10.0.2.2").get()
+    val firebaseFirestorePort = providers.gradleProperty("firebaseFirestorePort").orElse("8080").get()
+    val firebaseFunctionsPort = providers.gradleProperty("firebaseFunctionsPort").orElse("5001").get()
+
+    defaultConfig {
+        buildConfigField("String", "FIREBASE_EMULATOR_HOST", "\"$firebaseEmulatorHost\"")
+        buildConfigField("String", "FIREBASE_FIRESTORE_EMULATOR_PORT", "\"$firebaseFirestorePort\"")
+        buildConfigField("String", "FIREBASE_FUNCTIONS_EMULATOR_PORT", "\"$firebaseFunctionsPort\"")
+    }
+
     buildTypes {
         debug {
             enableUnitTestCoverage = true
