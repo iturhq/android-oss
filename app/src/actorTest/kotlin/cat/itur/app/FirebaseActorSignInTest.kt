@@ -162,12 +162,13 @@ class FirebaseActorSignInTest {
     @get:Rule(order = 3) val testName = TestName()
     private var scenario: ActivityScenario<MainActivity>? = null
     private var mapScenario: ActivityScenario<HiltTestActivity>? = null
+    private var qrNotificationFlags = emptyList<String>()
     private lateinit var fixtureControlApp: FirebaseApp
     private lateinit var fixtureFunctions: FirebaseFunctions
 
     @Before
     fun launch() {
-        grantNotificationsForModernQrChecks()
+        settleNotificationsForModernQrChecks()
         hilt.inject()
         check(userRepository is FirebaseUserRepository)
         check(activityRepository is FirebaseActivityRepository)
@@ -198,6 +199,13 @@ class FirebaseActorSignInTest {
             FirebaseAuth.getInstance().currentUser?.let { Tasks.await(it.delete(), 15, TimeUnit.SECONDS) }
             FirebaseAuth.getInstance().signOut()
         } finally {
+            if (qrNotificationFlags.isNotEmpty()) {
+                val packageName = InstrumentationRegistry.getInstrumentation().targetContext.packageName
+                executeDeviceShell(
+                    "pm clear-permission-flags $packageName ${Manifest.permission.POST_NOTIFICATIONS} " +
+                        qrNotificationFlags.joinToString(" "),
+                )
+            }
             if (::fixtureControlApp.isInitialized) fixtureControlApp.delete()
             styleServer.close()
             styleThread.join(5_000)
@@ -834,11 +842,10 @@ class FirebaseActorSignInTest {
         )
     }
 
-    private fun executeDeviceShell(command: String) {
+    private fun executeDeviceShell(command: String): String =
         ParcelFileDescriptor.AutoCloseInputStream(
             InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command),
-        ).use { it.readBytes() }
-    }
+        ).bufferedReader().use { it.readText() }
 
     private fun hasTag(tag: String): Boolean = runCatching {
         compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
@@ -938,18 +945,30 @@ class FirebaseActorSignInTest {
         instrumentation.uiAutomation.grantRuntimePermission(packageName, Manifest.permission.ACCESS_FINE_LOCATION)
     }
 
-    private fun grantNotificationsForModernQrChecks() {
+    private fun settleNotificationsForModernQrChecks() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             testName.methodName !in MODERN_QR_CHECKS
         ) return
-        val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val context = instrumentation.targetContext
-        instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.POST_NOTIFICATIONS)
-        assertEquals(
-            "QR checks must launch without a notification permission dialog",
-            PackageManager.PERMISSION_GRANTED,
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS),
-        )
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val permission = Manifest.permission.POST_NOTIFICATIONS
+        if (ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED) return
+
+        fun permissionState(): String = executeDeviceShell("dumpsys package ${context.packageName}")
+            .lineSequence()
+            .first { "$permission: granted=false" in it }
+
+        val priorState = permissionState()
+        qrNotificationFlags = listOf("user-set", "user-fixed").filterNot {
+            it.replace('-', '_').uppercase() in priorState
+        }
+        if (qrNotificationFlags.isNotEmpty()) {
+            executeDeviceShell(
+                "pm set-permission-flags ${context.packageName} $permission " +
+                    qrNotificationFlags.joinToString(" "),
+            )
+        }
+        val settledState = permissionState()
+        assertTrue("Expected a settled notification denial before launch", "USER_SET" in settledState && "USER_FIXED" in settledState)
     }
 
     private fun sendOperatorBroadcast(activityId: String, message: String) {
