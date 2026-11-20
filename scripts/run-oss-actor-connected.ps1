@@ -287,14 +287,26 @@ try {
         if ($TestClass) {
             $gradleArguments += "-Pandroid.testInstrumentationRunnerArguments.class=$TestClass"
         }
+        if ($RetainedArtifactDirectory) {
+            $gradleArguments += '-Pandroid.injected.androidTest.leaveApksInstalledAfterRun=true'
+        }
         Invoke-Native '.\gradlew.bat' $gradleArguments
         if ($script:LastNativeExitCode -ne 0) { throw 'connectedLocalDebugAndroidTest failed.' }
         if ($RetainedArtifactDirectory) {
             New-Item -ItemType Directory -Path $RetainedArtifactDirectory -Force | Out-Null
-            Retain-InstalledApk 'cat.itur.app.oss.local' 'app-local-debug-installed.apk' `
-                (Join-Path (Get-Location) 'app\build\outputs\apk\local\debug\app-local-debug.apk')
-            Retain-InstalledApk 'cat.itur.app.oss.local.test' 'app-local-debug-androidTest-installed.apk' `
-                (Join-Path (Get-Location) 'app\build\outputs\apk\androidTest\local\debug\app-local-debug-androidTest.apk')
+            try {
+                Retain-InstalledApk 'cat.itur.app.oss.local' 'app-local-debug-installed.apk' `
+                    (Join-Path (Get-Location) 'app\build\outputs\apk\local\debug\app-local-debug.apk')
+                Retain-InstalledApk 'cat.itur.app.oss.local.test' 'app-local-debug-androidTest-installed.apk' `
+                    (Join-Path (Get-Location) 'app\build\outputs\apk\androidTest\local\debug\app-local-debug-androidTest.apk')
+            } finally {
+                foreach ($packageName in @('cat.itur.app.oss.local.test', 'cat.itur.app.oss.local')) {
+                    Invoke-Native 'adb' @('-s', $DeviceSerial, 'uninstall', $packageName)
+                    if ($script:LastNativeExitCode -ne 0) {
+                        Write-Warning "Could not remove retained package $packageName from $DeviceSerial."
+                    }
+                }
+            }
         }
     } finally {
         Pop-Location
