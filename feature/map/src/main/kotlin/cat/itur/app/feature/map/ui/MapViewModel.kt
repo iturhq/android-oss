@@ -348,53 +348,54 @@ constructor(
             val previousState = _uiState.value
             _uiState.value = MapUiState.Loading
             try {
-                // Organisers must be signed in; trigger sign-in automatically if needed.
-                if (_currentUser.value !is User.RegisteredUser) {
-                    if (!confirmNoActiveReservation()) return@launch
-                    val signedIn = performSignIn(context) { startActivity(context) }
-                    if (!signedIn) {
-                        _uiState.value = previousState
-                        return@launch
-                    }
-                    if (_ongoingActivityId.value != null) return@launch
-                }
-                val organizer = requireNotNull(_currentUser.value)
-
-                // MEMB-4B18/MEMB-7A05: starting a second activity while already an active member
-                // of one is rejected server-side; check first so the message is specific rather
-                // than a generic write failure.
-                if (isAlreadyActiveElsewhere(organizer.id, targetActivityId = null)) return@launch
-
-                val result = activityRepository.createActivity(organizerId = organizer.id)
-                when (result) {
-                    is DataResult.Success -> triggerOngoingState(result.data)
-                    is DataResult.Error -> {
-                        if (!isAlreadyActiveElsewhere(organizer.id, targetActivityId = null)) {
-                            backendHealthCoordinator.recheckNow(viewModelScope)
-                            _uiState.value = MapUiState.Error(result.message)
-                        }
-                    }
-                    is DataResult.NotFound ->
-                        _uiState.value = MapUiState.Error("Activity ${result.id} not found")
-                }
-            } catch (cancellation: CancellationException) {
-                throw cancellation
-            } catch (e: Exception) {
-                val message = e.message ?: "Failed to start an activity"
-                Log.e("MapViewModel", message, e)
-                val organizerId = (_currentUser.value as? User.RegisteredUser)?.id
-                if (organizerId != null && isAlreadyActiveElsewhere(organizerId, targetActivityId = null)) {
-                    return@launch
-                }
-                _uiState.value = if (reportBackendFailure(e)) {
-                    previousState
-                } else {
-                    MapUiState.Error(message)
-                }
+                runCatchingRecoverable { startActivityTransition(context, previousState) }
+                    .exceptionOrNull()
+                    ?.let { handleStartActivityFailure(it, previousState) }
             } finally {
                 actorTransition.unlock()
             }
         }
+    }
+
+    private suspend fun startActivityTransition(context: Context, previousState: MapUiState) {
+        val organizer = registeredOrganizerForStart(context, previousState) ?: return
+
+        // MEMB-4B18/MEMB-7A05: starting a second activity while already an active member
+        // of one is rejected server-side; check first so the message is specific rather
+        // than a generic write failure.
+        if (isAlreadyActiveElsewhere(organizer.id, targetActivityId = null)) return
+
+        when (val result = activityRepository.createActivity(organizerId = organizer.id)) {
+            is DataResult.Success -> triggerOngoingState(result.data)
+            is DataResult.Error -> {
+                if (!isAlreadyActiveElsewhere(organizer.id, targetActivityId = null)) {
+                    backendHealthCoordinator.recheckNow(viewModelScope)
+                    _uiState.value = MapUiState.Error(result.message)
+                }
+            }
+            is DataResult.NotFound -> _uiState.value = MapUiState.Error("Activity ${result.id} not found")
+        }
+    }
+
+    private suspend fun registeredOrganizerForStart(
+        context: Context,
+        previousState: MapUiState,
+    ): User.RegisteredUser? = (_currentUser.value as? User.RegisteredUser) ?: if (!confirmNoActiveReservation()) {
+        null
+    } else {
+        val signedIn = performSignIn(context) { startActivity(context) }
+        if (!signedIn) {
+            _uiState.value = previousState
+        }
+        (_currentUser.value as? User.RegisteredUser)?.takeIf { signedIn && _ongoingActivityId.value == null }
+    }
+
+    private suspend fun handleStartActivityFailure(failure: Throwable, previousState: MapUiState) {
+        val message = failure.message ?: "Failed to start an activity"
+        Log.e("MapViewModel", message, failure)
+        val organizerId = (_currentUser.value as? User.RegisteredUser)?.id
+        if (organizerId != null && isAlreadyActiveElsewhere(organizerId, targetActivityId = null)) return
+        _uiState.value = if (reportBackendFailure(failure)) previousState else MapUiState.Error(message)
     }
 
     /**
@@ -425,17 +426,18 @@ constructor(
             initialRestoreSettled.first { it }
             if (!actorTransition.tryLock()) return@launch
             try {
-                if (!canBeginIdleTransition()) return@launch
-                val previousState = _uiState.value
-                _uiState.value = MapUiState.Loading
-                if (!confirmNoActiveReservation()) return@launch
-                if (!performSignIn(context) { signIn(context) }) _uiState.value = previousState
-            } catch (cancellation: CancellationException) {
-                throw cancellation
-            } catch (failure: Exception) {
-                Log.e("MapViewModel", "Could not restore the signed-in session", failure)
-                reportBackendFailure(failure)
-                showIdentityRecovery()
+                val failure = runCatchingRecoverable {
+                    if (!canBeginIdleTransition()) return@runCatchingRecoverable
+                    val previousState = _uiState.value
+                    _uiState.value = MapUiState.Loading
+                    if (!confirmNoActiveReservation()) return@runCatchingRecoverable
+                    if (!performSignIn(context) { signIn(context) }) _uiState.value = previousState
+                }.exceptionOrNull()
+                if (failure != null) {
+                    Log.e("MapViewModel", "Could not restore the signed-in session", failure)
+                    reportBackendFailure(failure)
+                    showIdentityRecovery()
+                }
             } finally {
                 actorTransition.unlock()
             }
@@ -480,50 +482,48 @@ constructor(
             initialRestoreSettled.first { it }
             if (!actorTransition.tryLock()) return@launch
             try {
-                if (!canBeginIdleTransition()) return@launch
-                _uiState.value = MapUiState.Loading
-                val reservation = try {
-                    activityRepository.getActiveActivityId(requireNotNull(_currentUser.value).id)
-                } catch (cancellation: CancellationException) {
-                    throw cancellation
-                } catch (failure: Exception) {
-                    Log.w("MapViewModel", "Could not check activity before sign-out", failure)
-                    DataResult.Error("Activity status unavailable")
+                val failure = runCatchingRecoverable {
+                    signOutTransition()
+                }.exceptionOrNull()
+                if (failure != null) {
+                    Log.e("MapViewModel", "Sign-out failed", failure)
+                    reportBackendFailure(failure)
+                    showIdentityRecovery()
                 }
-                if (reservation is DataResult.Success && reservation.data != null) {
-                    restoreReservedActivity(requireNotNull(reservation.data))
-                    return@launch
-                }
-                val remoteStatusUnknown = reservation !is DataResult.Success
-                try {
-                    locationReports.invalidateAndJoin()
-                } catch (cancellation: CancellationException) {
-                    throw cancellation
-                } catch (failure: Exception) {
-                    Log.w("MapViewModel", "Local location cleanup failed during sign-out", failure)
-                }
-                userRepository.signOut()
-                _currentUser.value = null
-                initialRestorePending = true
-                initialRestoreSettled.value = false
-                triggerIdleState()
-                _uiState.value = MapUiState.Loading
-                _currentUser.value = userRepository.getCurrentUser()
-                initialRestorePending = false
-                initialRestoreSettled.value = true
-                triggerIdleState()
-                if (remoteStatusUnknown) {
-                    _uiState.value = MapUiState.Error("Signed out, but your previous activity could not be checked.")
-                }
-            } catch (cancellation: CancellationException) {
-                throw cancellation
-            } catch (e: Exception) {
-                Log.e("MapViewModel", "Sign-out failed", e)
-                reportBackendFailure(e)
-                showIdentityRecovery()
             } finally {
                 actorTransition.unlock()
             }
+        }
+    }
+
+    private suspend fun signOutTransition() {
+        if (!canBeginIdleTransition()) return
+        _uiState.value = MapUiState.Loading
+        val reservation = runCatchingRecoverable {
+            activityRepository.getActiveActivityId(requireNotNull(_currentUser.value).id)
+        }.getOrElse { failure ->
+            Log.w("MapViewModel", "Could not check activity before sign-out", failure)
+            DataResult.Error("Activity status unavailable")
+        }
+        if (reservation is DataResult.Success && reservation.data != null) {
+            restoreReservedActivity(requireNotNull(reservation.data))
+            return
+        }
+        val remoteStatusUnknown = reservation !is DataResult.Success
+        runCatchingRecoverable { locationReports.invalidateAndJoin() }
+            .onFailure { Log.w("MapViewModel", "Local location cleanup failed during sign-out", it) }
+        userRepository.signOut()
+        _currentUser.value = null
+        initialRestorePending = true
+        initialRestoreSettled.value = false
+        triggerIdleState()
+        _uiState.value = MapUiState.Loading
+        _currentUser.value = userRepository.getCurrentUser()
+        initialRestorePending = false
+        initialRestoreSettled.value = true
+        triggerIdleState()
+        if (remoteStatusUnknown) {
+            _uiState.value = MapUiState.Error("Signed out, but your previous activity could not be checked.")
         }
     }
 
@@ -569,16 +569,17 @@ constructor(
                 viewModelScope.launch {
                     if (!actorTransition.tryLock()) return@launch
                     try {
-                        _currentUser.value = userRepository.getCurrentUser()
-                        val active = findOngoingActivity()
-                        initialRestorePending = false
-                        initialRestoreSettled.value = true
-                        if (active == null) triggerIdleState() else triggerOngoingState(active)
-                    } catch (cancellation: CancellationException) {
-                        throw cancellation
-                    } catch (failure: Exception) {
-                        reportBackendFailure(failure)
-                        showIdentityRecovery()
+                        val failure = runCatchingRecoverable {
+                            _currentUser.value = userRepository.getCurrentUser()
+                            val active = findOngoingActivity()
+                            initialRestorePending = false
+                            initialRestoreSettled.value = true
+                            if (active == null) triggerIdleState() else triggerOngoingState(active)
+                        }.exceptionOrNull()
+                        if (failure != null) {
+                            reportBackendFailure(failure)
+                            showIdentityRecovery()
+                        }
                     } finally {
                         actorTransition.unlock()
                     }
@@ -586,6 +587,12 @@ constructor(
             },
             onCancel = {},
         )
+    }
+
+    private suspend inline fun <T> runCatchingRecoverable(
+        crossinline block: suspend () -> T,
+    ): Result<T> = runCatching { block() }.onFailure { failure ->
+        if (failure is CancellationException || failure !is Exception) throw failure
     }
 
     /**

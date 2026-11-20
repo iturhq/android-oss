@@ -265,7 +265,9 @@ class MapViewModelTest {
     fun `GIVEN an existing Google account activity WHEN signing in THEN it is restored before idle actions`() = runTest {
         val registered = User.RegisteredUser(UserId("2"), "Test User", "test@example.com")
         val vm = viewModel(
-            activityRepo = activityRepo(TestFixtures.ongoingActivity.copy(participantIds = listOf(TestFixtures.ORGANIZER_ID))),
+            activityRepo = activityRepo(
+                TestFixtures.ongoingActivity.copy(participantIds = listOf(TestFixtures.ORGANIZER_ID)),
+            ),
             userRepo = ScriptedSignInUserRepository(SignInResult.Success(registered)),
         )
 
