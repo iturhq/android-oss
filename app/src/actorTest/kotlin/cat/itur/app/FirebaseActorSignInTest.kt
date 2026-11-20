@@ -828,7 +828,7 @@ class FirebaseActorSignInTest {
     private fun cameraObservation(vararg points: Pair<Double, Double>): CameraObservation {
         val result = AtomicReference<CameraObservation>()
         val ready = CountDownLatch(1)
-        requireNotNull(scenario).onActivity { activity ->
+        requireNotNull(mapScenario).onActivity { activity ->
             val mapView = requireNotNull(
                 activity.window.decorView.findViewWithTag<MapView>(PERSISTENT_MAP_NATIVE_VIEW_TAG),
             )
