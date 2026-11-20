@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.util.Base64
+import android.util.Log
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.compose.setContent
@@ -75,6 +76,7 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.Source
 import com.google.firebase.functions.FirebaseFunctions
 import dagger.hilt.android.testing.BindValue
 import dagger.hilt.android.testing.HiltAndroidRule
@@ -87,6 +89,7 @@ import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TestName
 import org.junit.rules.TestRule
 import org.junit.runners.model.Statement
 import org.maplibre.android.MapLibre
@@ -198,13 +201,16 @@ class FirebaseActorSignInTest {
         )
     }
     @get:Rule(order = 2) val compose = createEmptyComposeRule()
+    @get:Rule(order = 3) val testName = TestName()
     private var scenario: ActivityScenario<MainActivity>? = null
     private var mapScenario: ActivityScenario<HiltTestActivity>? = null
+    private var qrNotificationFlags = emptyList<String>()
     private lateinit var fixtureControlApp: FirebaseApp
     private lateinit var fixtureFunctions: FirebaseFunctions
 
     @Before
     fun launch() {
+        settleNotificationsForModernQrChecks()
         hilt.inject()
         check(userRepository is FirebaseUserRepository)
         check(activityRepository is FirebaseActivityRepository)
@@ -235,6 +241,13 @@ class FirebaseActorSignInTest {
             FirebaseAuth.getInstance().currentUser?.let { Tasks.await(it.delete(), 15, TimeUnit.SECONDS) }
             FirebaseAuth.getInstance().signOut()
         } finally {
+            if (qrNotificationFlags.isNotEmpty()) {
+                val packageName = InstrumentationRegistry.getInstrumentation().targetContext.packageName
+                executeDeviceShell(
+                    "pm clear-permission-flags $packageName ${Manifest.permission.POST_NOTIFICATIONS} " +
+                        qrNotificationFlags.joinToString(" "),
+                )
+            }
             if (::fixtureControlApp.isInitialized) fixtureControlApp.delete()
             styleServer.close()
             styleThread.join(5_000)
@@ -323,7 +336,9 @@ class FirebaseActorSignInTest {
     fun missingActivityQrShowsTheProductionNotFoundOutcome() {
         val missing = IturActivityId(UUID.randomUUID().toString().replace("-", "").take(20))
         launchQrActor(missing.url)
-        waitForError()
+        qrStage("missing activity result") {
+            waitForText("Activity ${missing.value} does not exist.")
+        }
     }
 
     @Test
@@ -347,8 +362,18 @@ class FirebaseActorSignInTest {
                 val participantId = requireNotNull(FirebaseAuth.getInstance().currentUser).uid
                 fixture("deleteUser", "userId" to participantId)
                 FirebaseAuth.getInstance().signOut()
+                assertTrue("Expected the local Firebase session to be absent before scanning", FirebaseAuth.getInstance().currentUser == null)
             }
-            waitForError()
+            try {
+                qrStage("unsigned join result") { waitForText("Authentication required.") }
+            } finally {
+                val members = organizer.store.collection("activities").document(organizer.activityId)
+                    .collection("participants")
+                val actual = Tasks.await(members.get(Source.SERVER), 15, TimeUnit.SECONDS)
+                val regainedSession = FirebaseAuth.getInstance().currentUser != null
+                Log.i("ActorQrStage", "Auth loss result: sessionReestablished=$regainedSession, members=${actual.size()}")
+                assertTrue("The lost or a replacement principal was admitted during the unsigned join", actual.isEmpty)
+            }
             assertTrue(compose.onAllNodesWithTag("hail_organiser_fab").fetchSemanticsNodes().isEmpty())
         } finally {
             organizer.close()
@@ -988,11 +1013,10 @@ class FirebaseActorSignInTest {
         )
     }
 
-    private fun executeDeviceShell(command: String) {
+    private fun executeDeviceShell(command: String): String =
         ParcelFileDescriptor.AutoCloseInputStream(
             InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command),
-        ).use { it.readBytes() }
-    }
+        ).bufferedReader().use { it.readText() }
 
     private fun hasTag(tag: String): Boolean = runCatching {
         compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
@@ -1093,6 +1117,32 @@ class FirebaseActorSignInTest {
         instrumentation.uiAutomation.grantRuntimePermission(packageName, Manifest.permission.ACCESS_FINE_LOCATION)
     }
 
+    private fun settleNotificationsForModernQrChecks() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            testName.methodName !in MODERN_QR_CHECKS
+        ) return
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val permission = Manifest.permission.POST_NOTIFICATIONS
+        if (ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED) return
+
+        fun permissionState(): String = executeDeviceShell("dumpsys package ${context.packageName}")
+            .lineSequence()
+            .first { "$permission: granted=false" in it }
+
+        val priorState = permissionState()
+        qrNotificationFlags = listOf("user-set", "user-fixed").filterNot {
+            it.replace('-', '_').uppercase() in priorState
+        }
+        if (qrNotificationFlags.isNotEmpty()) {
+            executeDeviceShell(
+                "pm set-permission-flags ${context.packageName} $permission " +
+                    qrNotificationFlags.joinToString(" "),
+            )
+        }
+        val settledState = permissionState()
+        assertTrue("Expected a settled notification denial before launch", "USER_SET" in settledState && "USER_FIXED" in settledState)
+    }
+
     private fun sendOperatorBroadcast(activityId: String, message: String) {
         val app = newFirebaseApp("operator")
         val auth = FirebaseAuth.getInstance(app).also {
@@ -1152,15 +1202,33 @@ class FirebaseActorSignInTest {
                 }
             }
         }
-        waitForReady("join_activity_fab")
-        compose.onNodeWithTag("join_activity_fab").performClick()
-        waitFor("actor_emit_qr")
+        qrStage("join entry ready") { waitForReady("join_activity_fab") }
+        qrStage("scanner ready") {
+            compose.onNodeWithTag("join_activity_fab").performClick()
+            waitFor("actor_emit_qr")
+        }
         beforeScan()
-        compose.onNodeWithTag("actor_emit_qr").performClick()
+        qrStage("scan submitted") { compose.onNodeWithTag("actor_emit_qr").performClick() }
+    }
+
+    private fun qrStage(label: String, action: () -> Unit) {
+        try {
+            action()
+            Log.i("ActorQrStage", "${testName.methodName}: $label")
+        } catch (failure: androidx.compose.ui.test.ComposeTimeoutException) {
+            val focus = runCatching {
+                InstrumentationRegistry.getInstrumentation().uiAutomation.rootInActiveWindow?.packageName
+            }.getOrNull()
+            throw AssertionError("${testName.methodName}: $label timed out, focused package=$focus", failure)
+        }
     }
 }
 
 private const val ACTOR_BROADCAST_POLL_INTERVAL_MS = 100L
+private val MODERN_QR_CHECKS = setOf(
+    "authenticationLossMakesAnOtherwiseValidQrJoinDenied",
+    "missingActivityQrShowsTheProductionNotFoundOutcome",
+)
 
 private data class ActorCameraSnapshot(
     val latitude: Double,
