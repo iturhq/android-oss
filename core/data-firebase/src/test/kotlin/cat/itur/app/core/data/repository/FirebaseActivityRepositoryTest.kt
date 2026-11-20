@@ -1104,6 +1104,57 @@ class FirebaseActivityRepositoryTest {
         assertTrue(departedParticipant !in result.data.participantSignals)
     }
 
+    @Test
+    fun `GIVEN canonical-only membership WHEN hydrating THEN active members appear in participant IDs`() = runBlocking {
+        val peer = UserId("canonicalPeer")
+        val docRef = mockk<DocumentReference>()
+        every { activitiesCollection.document(ACTIVITY_ID.value) } returns docRef
+        every { docRef.get() } returns successfulTask(mockk {
+            every { exists() } returns true
+            every { toObject(IturActivityDTO::class.java) } returns ACTIVITY_DTO.copy(participantIds = emptyList())
+        })
+        val hydratedRepository = FirebaseActivityRepository(
+            firestore,
+            mockk<BackendHealthReporter>(relaxed = true),
+            transactionExecutor,
+            admissionGateway,
+        ) { CanonicalParticipantState(memberIds = setOf(peer.value)) }
+
+        val result = hydratedRepository.getActivity(ACTIVITY_ID)
+
+        assertIs<DataResult.Success<IturActivity>>(result)
+        assertEquals(listOf(peer), result.data.participantIds)
+        assertEquals(ORGANIZER_ID, result.data.organizerId)
+    }
+
+    @Test
+    fun `GIVEN mixed legacy and canonical membership WHEN canonical member leaves THEN only that member disappears`() = runBlocking {
+        val peer = UserId("canonicalPeer")
+        var members = setOf(PARTICIPANT_ID.value, peer.value)
+        val docRef = mockk<DocumentReference>()
+        every { activitiesCollection.document(ACTIVITY_ID.value) } returns docRef
+        every { docRef.get() } returns successfulTask(mockk {
+            every { exists() } returns true
+            every { toObject(IturActivityDTO::class.java) } returns ACTIVITY_DTO
+        })
+        val hydratedRepository = FirebaseActivityRepository(
+            firestore,
+            mockk<BackendHealthReporter>(relaxed = true),
+            transactionExecutor,
+            admissionGateway,
+        ) { CanonicalParticipantState(memberIds = members) }
+
+        val joined = hydratedRepository.getActivity(ACTIVITY_ID)
+        assertIs<DataResult.Success<IturActivity>>(joined)
+        assertEquals(setOf(ORGANIZER_ID, PARTICIPANT_ID, peer), joined.data.participantIds.toSet())
+        assertEquals(3, joined.data.participantIds.size)
+
+        members = setOf(PARTICIPANT_ID.value)
+        val departed = hydratedRepository.getActivity(ACTIVITY_ID)
+        assertIs<DataResult.Success<IturActivity>>(departed)
+        assertEquals(listOf(ORGANIZER_ID, PARTICIPANT_ID), departed.data.participantIds)
+    }
+
     // --- getBroadcastsSince ---
 
     @Test
