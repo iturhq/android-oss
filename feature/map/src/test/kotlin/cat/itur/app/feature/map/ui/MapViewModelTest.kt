@@ -53,6 +53,7 @@ import io.mockk.unmockkStatic
 import io.mockk.verify
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterIsInstance
@@ -248,6 +249,169 @@ class MapViewModelTest {
 
         assertEquals(PARTICIPANT_ACTIVITY.id, vm.ongoingActivityId.value)
         coVerify(exactly = 0) { activityRepo.getActivities(any()) }
+    }
+
+    @Test
+    fun `external session loss clears the map while auth is pending and retries without signing out remotely`() = runTest {
+        val repository = mockk<UserRepository>(relaxed = true)
+        val registered = User.RegisteredUser(UserId("old-registered"), "Organizer", null)
+        val anonymous = User.AnonymousUser(UserId("real-anonymous"))
+        val recoveryEntered = CompletableDeferred<Unit>()
+        val completeRecovery = CompletableDeferred<User>()
+        val activity = TestFixtures.ongoingActivity.copy(organizerId = registered.id)
+        val activities = activityRepo(activity)
+        coEvery { repository.getCurrentUser() } returns registered
+        val vm = viewModel(activityRepo = activities, userRepo = repository)
+        runCurrent()
+        vm.triggerOngoingState(activity.id, context)
+        coEvery { repository.getCurrentUser() } coAnswers {
+            recoveryEntered.complete(Unit)
+            completeRecovery.await()
+        }
+
+        vm.onExternalIdentityLoss()
+        vm.onExternalIdentityLoss()
+        assertNull(vm.currentUser.value)
+        assertNull(vm.ongoingActivityId.value)
+        assertNull(vm.organizerId.value)
+        assertTrue(vm.participantLocations.value.isEmpty())
+        runCurrent()
+        assertTrue(recoveryEntered.isCompleted)
+        completeRecovery.completeExceptionally(IllegalStateException("auth unavailable"))
+        runCurrent()
+        assertNull(vm.currentUser.value)
+        val error = assertIs<MapUiState.RecoverableError>(vm.uiState.value)
+
+        coEvery { repository.getCurrentUser() } returns anonymous
+        error.onRetry()
+        runCurrent()
+        assertEquals(anonymous, vm.currentUser.value)
+        assertNull(vm.ongoingActivityId.value)
+        assertEquals(activity, assertIs<DataResult.Success<IturActivity>>(activities.getActivity(activity.id)).data)
+        coVerify(exactly = 3) { repository.getCurrentUser() }
+        coVerify(exactly = 0) { repository.signOut() }
+    }
+
+    @Test
+    fun `external session loss cancels active and queued location writes without ending the activity`() = runTest {
+        val reports = List(2) { RecordingLocationReportMeasurement() }
+        val firstWriteEntered = CompletableDeferred<Unit>()
+        val locations = ControlledLocationRepository(ArrayDeque(reports)) {
+            firstWriteEntered.complete(Unit)
+            CompletableDeferred<Unit>().await()
+        }
+        val callback = slot<(android.location.Location) -> Unit>()
+        every { locationClient.requestUpdates(any(), capture(callback)) } just Runs
+        val registered = User.RegisteredUser(UserId("old-organizer"), "Organizer", null)
+        val anonymous = User.AnonymousUser(UserId("recovered-anonymous"))
+        val recoveredUser = CompletableDeferred<User>()
+        val activity = TestFixtures.ongoingActivity.copy(organizerId = registered.id)
+        val activities = activityRepo(activity)
+        val users = mockk<UserRepository>(relaxed = true)
+        coEvery { users.getCurrentUser() } returns registered
+        val vm = viewModel(activityRepo = activities, userRepo = users, locationRepo = locations)
+        runCurrent()
+        vm.triggerOngoingState(activity.id, context)
+        vm.onLocationPermissionChanged(granted = true)
+        callback.captured(locationFix(2.16))
+        withContext(Dispatchers.Default) { withTimeout(5_000L) { firstWriteEntered.await() } }
+        callback.captured(locationFix(2.17))
+        coEvery { users.getCurrentUser() } coAnswers { recoveredUser.await() }
+
+        vm.onExternalIdentityLoss()
+        assertNull(vm.currentUser.value)
+        assertNull(vm.ongoingActivityId.value)
+        withContext(Dispatchers.Default) {
+            withTimeout(5_000L) { reports.forEach { it.completed.await() } }
+        }
+        recoveredUser.complete(anonymous)
+        runCurrent()
+
+        assertTrue(reports.all { it.outcome == LocationReportOutcome.CANCELLED })
+        assertEquals(1, locations.updateCount.get())
+        assertEquals(anonymous, vm.currentUser.value)
+        assertEquals(activity, assertIs<DataResult.Success<IturActivity>>(activities.getActivity(activity.id)).data)
+    }
+
+    @Test
+    fun `external loss drains the old join before restoring the replacement reservation`() = runTest {
+        val registered = User.RegisteredUser(UserId("old-organizer"), "Organizer", null)
+        val replacement = User.AnonymousUser(UserId("new-participant"))
+        val oldActivity = TestFixtures.ongoingActivity
+        val newActivity = PARTICIPANT_ACTIVITY.copy(participantIds = listOf(replacement.id))
+        val users = mockk<UserRepository>(relaxed = true)
+        val activities = mockk<ActivityRepository>(relaxed = true)
+        val oldJoinEntered = CompletableDeferred<Unit>()
+        val releaseOldJoin = CompletableDeferred<Unit>()
+        coEvery { users.getCurrentUser() } returns registered
+        coEvery { activities.getActiveActivityId(registered.id) } returns DataResult.Success(null)
+        coEvery { activities.getActivities(any()) } returns DataResult.Success(emptyList())
+        coEvery { activities.addParticipant(oldActivity.id, registered.id) } coAnswers {
+            oldJoinEntered.complete(Unit)
+            withContext(NonCancellable) { releaseOldJoin.await() }
+            DataResult.Success(oldActivity)
+        }
+        coEvery { activities.getActiveActivityId(replacement.id) } returns DataResult.Success(newActivity.id)
+        coEvery { activities.getActivity(newActivity.id) } returns DataResult.Success(newActivity)
+        val locations = emptyLocations(newActivity.id)
+        val vm = viewModel(activityRepo = activities, userRepo = users, locationRepo = locations)
+        runCurrent()
+        vm.joinActivity(oldActivity.id, context)
+        runCurrent()
+        assertTrue(oldJoinEntered.isCompleted)
+        coEvery { users.getCurrentUser() } returns replacement
+
+        vm.onExternalIdentityLoss()
+        runCurrent()
+        assertNull(vm.currentUser.value)
+        assertNull(vm.ongoingActivityId.value)
+        coVerify(exactly = 1) { users.getCurrentUser() }
+
+        releaseOldJoin.complete(Unit)
+        runCurrent()
+
+        assertEquals(replacement, vm.currentUser.value)
+        assertEquals(newActivity.id, vm.ongoingActivityId.value)
+        assertEquals(newActivity.id, assertIs<MapUiState.Ongoing>(vm.uiState.value).activity.id)
+        coVerify(exactly = 0) { locations.getForActivity(oldActivity.id) }
+        coVerify(exactly = 0) { activities.removeParticipant(oldActivity.id, registered.id) }
+        coVerify(exactly = 0) { activities.updateActivityStatus(oldActivity.id, IturActivityStatus.FINISHED) }
+    }
+
+    @Test
+    fun `a replacement lost during its reservation lookup is never installed`() = runTest {
+        val original = User.RegisteredUser(UserId("old-organizer"), "Organizer", null)
+        val firstReplacement = User.AnonymousUser(UserId("lost-replacement"))
+        val finalReplacement = User.AnonymousUser(UserId("current-replacement"))
+        val users = mockk<UserRepository>(relaxed = true)
+        val activities = mockk<ActivityRepository>(relaxed = true)
+        val lookupStarted = CompletableDeferred<Unit>()
+        val finishLookup = CompletableDeferred<Unit>()
+        coEvery { users.getCurrentUser() } returns original
+        coEvery { activities.getActiveActivityId(original.id) } returns DataResult.Success(null)
+        coEvery { activities.getActiveActivityId(firstReplacement.id) } coAnswers {
+            lookupStarted.complete(Unit)
+            finishLookup.await()
+            DataResult.Success(null)
+        }
+        coEvery { activities.getActiveActivityId(finalReplacement.id) } returns DataResult.Success(null)
+        coEvery { activities.getActivities(any()) } returns DataResult.Success(emptyList())
+        val vm = viewModel(activityRepo = activities, userRepo = users)
+        runCurrent()
+        coEvery { users.getCurrentUser() } returns firstReplacement
+
+        vm.onExternalIdentityLoss()
+        runCurrent()
+        assertTrue(lookupStarted.isCompleted)
+        coEvery { users.getCurrentUser() } returns finalReplacement
+        vm.onExternalIdentityLoss()
+        assertNull(vm.currentUser.value)
+        finishLookup.complete(Unit)
+        runCurrent()
+
+        assertEquals(finalReplacement, vm.currentUser.value)
+        assertIs<MapUiState.Idle>(vm.uiState.value)
+        coVerify(exactly = 3) { users.getCurrentUser() }
     }
 
     // --- signIn ---
@@ -2328,6 +2492,7 @@ class MapViewModelTest {
         runCurrent()
 
         assertIs<MapUiState.RecoverableError>(vm.uiState.value)
+        assertNull(vm.currentUser.value)
     }
 
     @Test
@@ -2350,7 +2515,16 @@ class MapViewModelTest {
 
         coVerify(exactly = 1) { users.signOut() }
         assertNull(vm.currentUser.value)
-        assertIs<MapUiState.RecoverableError>(vm.uiState.value)
+        val recovery = assertIs<MapUiState.RecoverableError>(vm.uiState.value)
+        val replacement = User.AnonymousUser(UserId("signed-out-replacement"))
+        coEvery { users.getCurrentUser() } returns replacement
+        coEvery { activities.getActiveActivityId(replacement.id) } returns DataResult.Success(null)
+        recovery.onRetry()
+        runCurrent()
+
+        assertEquals(replacement, vm.currentUser.value)
+        assertIs<MapUiState.Idle>(vm.uiState.value)
+        coVerify(exactly = 1) { users.signOut() }
     }
 
     @Test

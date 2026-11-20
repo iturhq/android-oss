@@ -232,7 +232,7 @@ private fun ActivityStateEffects(
         } ?: run {
             interaction.isDirectionOfTravel = false
             interaction.stopCameraTracking()
-            if (presentation.uiState !is MapUiState.Idle) viewModel.triggerIdleState()
+            if (presentation.uiState is MapUiState.Ongoing) viewModel.triggerIdleState()
         }
     }
     LaunchedEffect(presentation.ongoingActivityId) {

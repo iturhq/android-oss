@@ -19,9 +19,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.job
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 
 internal class LocationReportController(
@@ -33,6 +33,7 @@ internal class LocationReportController(
     private var nextReportSequence = 0L
     private var latestReportSequence = -1L
     private var writer: Job? = null
+    private val retiredWriters = mutableListOf<Job>()
     private var pendingReport: QueuedLocationReport? = null
 
     @Volatile
@@ -41,11 +42,11 @@ internal class LocationReportController(
 
     private val locationCallback: (Location) -> Unit = locationCallback@{ location ->
         callbacks.onLocationReceived(location)
-        val activityId = callbacks.ongoingActivityId() ?: return@locationCallback
-        val participant = callbacks.currentUser() ?: return@locationCallback
         val (reportGeneration, reportSequence) = synchronized(lock) {
             generation to nextReportSequence++
         }
+        val activityId = callbacks.ongoingActivityId() ?: return@locationCallback
+        val participant = callbacks.currentUser() ?: return@locationCallback
         val measurement = dependencies.locationsRepository.newReportMeasurement()
         measurement.stageStarted(LocationReportStage.CALLBACK_QUEUE)
         measurement.stageFinished(LocationReportStage.CALLBACK_QUEUE)
@@ -123,22 +124,25 @@ internal class LocationReportController(
         }
     }
 
-    fun invalidate() = synchronized(lock) {
+    fun invalidate() {
+        cancelPending()
+    }
+
+    fun cancelPending(): List<Job> = synchronized(lock) {
         generation++
         pendingReport?.measurement?.complete(LocationReportOutcome.CANCELLED)
         pendingReport = null
-        writer?.cancel()
+        retiredWriters.removeAll { it.isCompleted }
+        writer?.let {
+            retiredWriters += it
+            it.cancel()
+        }
         writer = null
+        retiredWriters.toList()
     }
 
     suspend fun invalidateAndJoin() {
-        val activeWriter = synchronized(lock) {
-            generation++
-            pendingReport?.measurement?.complete(LocationReportOutcome.CANCELLED)
-            pendingReport = null
-            writer.also { writer = null }
-        }
-        activeWriter?.cancelAndJoin()
+        cancelPending().joinAll()
     }
 
     private suspend fun drain(first: QueuedLocationReport, writerGeneration: Long) {

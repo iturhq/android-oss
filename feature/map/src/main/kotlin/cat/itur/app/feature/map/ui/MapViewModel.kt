@@ -49,9 +49,13 @@ import cat.itur.app.feature.map.ui.MapUiState.Ongoing
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -65,8 +69,12 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.job
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.util.Date
 import javax.inject.Inject
 @HiltViewModel
@@ -145,6 +153,13 @@ constructor(
 
     // Identity changes must not race admission or another identity transition.
     private val actorTransition = Mutex()
+    private val actorOperations = SupervisorJob(viewModelScope.coroutineContext[Job])
+    private var identityRecoveryPending = false
+    private var providerSignOutRunning = false
+    private var resolvingIdentity = false
+    private var identityGeneration = 0L
+    private val shouldRestoreInitialSession: Boolean
+        get() = initialRestorePending && !identityRecoveryPending
     private val locationReports = LocationReportController(
         LocationReportDependencies(
             locationsRepository = locationsRepository,
@@ -202,12 +217,14 @@ constructor(
             backendHealthCoordinator.checkGeneration.collect { generation ->
                 if (
                     generation > 0L &&
-                    initialRestorePending &&
+                    shouldRestoreInitialSession &&
                     !initialRestoreRunning
                 ) {
                     initialRestoreRunning = true
                     try {
-                        restoreInitialState()
+                        actorTransition.withLock {
+                            if (shouldRestoreInitialSession) restoreInitialState()
+                        }
                     } finally {
                         initialRestoreRunning = false
                     }
@@ -221,9 +238,14 @@ constructor(
      * Restores any in-progress state after all required services are known to be healthy.
      */
     private suspend fun restoreInitialState() {
+        val generation = identityGeneration
         try {
-            _currentUser.value = userRepository.getCurrentUser()
-            _ongoingActivityId.value = findOngoingActivity()?.id
+            val user = userRepository.getCurrentUser()
+            if (generation != identityGeneration) return
+            _currentUser.value = user
+            val ongoing = findOngoingActivity(user)
+            if (generation != identityGeneration) return
+            _ongoingActivityId.value = ongoing?.id
 
             initialRestorePending = false
             initialRestoreSettled.value = true
@@ -235,15 +257,32 @@ constructor(
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (e: Exception) {
-            Log.e("MapViewModel", "Backend unavailable: ${e.message}", e)
-            reportBackendFailure(e, assumeAllServices = true)
-            showIdentityRecovery()
+            if (generation == identityGeneration) {
+                Log.e("MapViewModel", "Backend unavailable: ${e.message}", e)
+                reportBackendFailure(e, assumeAllServices = true)
+                showIdentityRecovery()
+            }
         }
     }
 
-    private suspend fun findOngoingActivity(): IturActivity? {
-        val user = _currentUser.value ?: return null
+    private suspend fun resolveSession(): ResolvedSession? {
+        val generation = identityGeneration
+        val user = userRepository.getCurrentUser()
+        currentCoroutineContext().ensureActive()
+        if (generation != identityGeneration) return null
+        resolvingIdentity = true
+        try {
+            val active = findOngoingActivity(user)
+            currentCoroutineContext().ensureActive()
+            return ResolvedSession(user, active).takeIf { generation == identityGeneration }
+        } finally {
+            resolvingIdentity = false
+        }
+    }
 
+    private data class ResolvedSession(val user: User, val activity: IturActivity?)
+
+    private suspend fun findOngoingActivity(user: User): IturActivity? {
         // Current admission writes the caller's canonical active reservation and participant
         // membership to separate documents, leaving the legacy participantIds array frozen.
         // Resolve that exact activity first; the queries below remain as compatibility fallback
@@ -338,7 +377,8 @@ constructor(
      * The current user starts an activity, signing in first if they are anonymous.
      */
     fun startActivity(context: Context) {
-        viewModelScope.launch {
+        viewModelScope.launch(actorOperations) {
+            if (identityRecoveryPending) return@launch
             initialRestoreSettled.first { it }
             if (!actorTransition.tryLock()) return@launch
             if (!canBeginActivityTransition()) {
@@ -364,8 +404,11 @@ constructor(
         // of one is rejected server-side; check first so the message is specific rather
         // than a generic write failure.
         if (isAlreadyActiveElsewhere(organizer.id, targetActivityId = null)) return
+        currentCoroutineContext().ensureActive()
 
-        when (val result = activityRepository.createActivity(organizerId = organizer.id)) {
+        val result = activityRepository.createActivity(organizerId = organizer.id)
+        currentCoroutineContext().ensureActive()
+        when (result) {
             is DataResult.Success -> triggerOngoingState(result.data)
             is DataResult.Error -> {
                 if (!isAlreadyActiveElsewhere(organizer.id, targetActivityId = null)) {
@@ -412,6 +455,7 @@ constructor(
             is DataResult.Success -> result.data != null && result.data != targetActivityId
             else -> false
         }
+        currentCoroutineContext().ensureActive()
         if (activeElsewhere) {
             triggerIdleState("You're already in an activity -- leave it first")
         }
@@ -422,7 +466,8 @@ constructor(
      * Explicitly signs in via Google.
      */
     fun signIn(context: Context) {
-        viewModelScope.launch {
+        viewModelScope.launch(actorOperations) {
+            if (identityRecoveryPending) return@launch
             initialRestoreSettled.first { it }
             if (!actorTransition.tryLock()) return@launch
             try {
@@ -447,11 +492,19 @@ constructor(
     private suspend fun performSignIn(
         context: Context,
         retry: () -> Unit,
-    ): Boolean = when (val result = userRepository.signIn(context)) {
+    ): Boolean {
+        val result = userRepository.signIn(context)
+        currentCoroutineContext().ensureActive()
+        return applySignInResult(result, retry)
+    }
+
+    private suspend fun applySignInResult(result: SignInResult, retry: () -> Unit): Boolean = when (result) {
         is SignInResult.Success -> {
+            if (_currentUser.value?.id != result.user.id) identityGeneration++
             _currentUser.value = result.user
             _signInPresentation.value = null
-            val active = findOngoingActivity()
+            val active = findOngoingActivity(result.user)
+            currentCoroutineContext().ensureActive()
             if (active == null) triggerIdleState() else triggerOngoingState(active)
             true
         }
@@ -478,7 +531,8 @@ constructor(
      * Signs out the current user, returning to an anonymous session.
      */
     fun signOut() {
-        viewModelScope.launch {
+        viewModelScope.launch(actorOperations) {
+            if (identityRecoveryPending) return@launch
             initialRestoreSettled.first { it }
             if (!actorTransition.tryLock()) return@launch
             try {
@@ -486,6 +540,7 @@ constructor(
                     signOutTransition()
                 }.exceptionOrNull()
                 if (failure != null) {
+                    clearLocalIdentity(currentCoroutineContext().job).joinAll()
                     Log.e("MapViewModel", "Sign-out failed", failure)
                     reportBackendFailure(failure)
                     showIdentityRecovery()
@@ -505,6 +560,7 @@ constructor(
             Log.w("MapViewModel", "Could not check activity before sign-out", failure)
             DataResult.Error("Activity status unavailable")
         }
+        currentCoroutineContext().ensureActive()
         if (reservation is DataResult.Success && reservation.data != null) {
             restoreReservedActivity(requireNotNull(reservation.data))
             return
@@ -512,17 +568,15 @@ constructor(
         val remoteStatusUnknown = reservation !is DataResult.Success
         runCatchingRecoverable { locationReports.invalidateAndJoin() }
             .onFailure { Log.w("MapViewModel", "Local location cleanup failed during sign-out", it) }
-        userRepository.signOut()
-        _currentUser.value = null
-        initialRestorePending = true
-        initialRestoreSettled.value = false
-        triggerIdleState()
-        _uiState.value = MapUiState.Loading
-        _currentUser.value = userRepository.getCurrentUser()
-        initialRestorePending = false
-        initialRestoreSettled.value = true
-        triggerIdleState()
-        if (remoteStatusUnknown) {
+        providerSignOutRunning = true
+        try {
+            userRepository.signOut()
+        } finally {
+            providerSignOutRunning = false
+        }
+        clearLocalIdentity(currentCoroutineContext().job).joinAll()
+        restoreIdentity()
+        if (remoteStatusUnknown && _ongoingActivityId.value == null) {
             _uiState.value = MapUiState.Error("Signed out, but your previous activity could not be checked.")
         }
     }
@@ -538,7 +592,9 @@ constructor(
 
     private suspend fun confirmNoActiveReservation(): Boolean {
         val user = requireNotNull(_currentUser.value)
-        return when (val reservation = activityRepository.getActiveActivityId(user.id)) {
+        val reservation = activityRepository.getActiveActivityId(user.id)
+        currentCoroutineContext().ensureActive()
+        return when (reservation) {
             is DataResult.Success -> if (reservation.data == null) {
                 true
             } else {
@@ -553,10 +609,61 @@ constructor(
     }
 
     private suspend fun restoreReservedActivity(activityId: IturActivityId) {
-        when (val result = activityRepository.getActivity(activityId)) {
+        val result = activityRepository.getActivity(activityId)
+        currentCoroutineContext().ensureActive()
+        when (result) {
             is DataResult.Success -> triggerOngoingState(result.data)
             is DataResult.Error, is DataResult.NotFound ->
                 _uiState.value = MapUiState.Error("Couldn't restore your current activity. Try again.")
+        }
+    }
+
+    /** Call on the main thread when the authentication provider loses the current session. */
+    fun onExternalIdentityLoss() {
+        val hasIdentity = _currentUser.value != null || resolvingIdentity
+        if (!hasIdentity || providerSignOutRunning) return
+        val invalidatedWork = clearLocalIdentity()
+        viewModelScope.launch {
+            invalidatedWork.joinAll()
+            actorTransition.withLock { restoreIdentityOrOfferRetry() }
+        }
+    }
+
+    private fun clearLocalIdentity(exempt: Job? = null): List<Job> {
+        identityRecoveryPending = true
+        resolvingIdentity = false
+        identityGeneration++
+        initialRestorePending = true
+        initialRestoreSettled.value = false
+        _currentUser.value = null
+        _signInPresentation.value = null
+        val operations = actorOperations.children.filter { it !== exempt }.toList()
+        operations.forEach { it.cancel() }
+        val writers = locationReports.cancelPending()
+        triggerIdleState()
+        _uiState.value = MapUiState.Loading
+        return operations + writers
+    }
+
+    private suspend fun restoreIdentity() {
+        val generation = identityGeneration
+        val (user, active) = resolveSession() ?: return
+        _currentUser.value = user
+        if (active == null) triggerIdleState() else triggerOngoingState(active)
+        if (generation != identityGeneration) return
+        identityRecoveryPending = false
+        initialRestorePending = false
+        initialRestoreSettled.value = true
+    }
+
+    private suspend fun restoreIdentityOrOfferRetry() {
+        val generation = identityGeneration
+        runCatchingRecoverable { restoreIdentity() }.onFailure {
+            if (generation == identityGeneration) {
+                clearLocalIdentity().joinAll()
+                reportBackendFailure(it)
+                showIdentityRecovery()
+            }
         }
     }
 
@@ -569,17 +676,7 @@ constructor(
                 viewModelScope.launch {
                     if (!actorTransition.tryLock()) return@launch
                     try {
-                        val failure = runCatchingRecoverable {
-                            _currentUser.value = userRepository.getCurrentUser()
-                            val active = findOngoingActivity()
-                            initialRestorePending = false
-                            initialRestoreSettled.value = true
-                            if (active == null) triggerIdleState() else triggerOngoingState(active)
-                        }.exceptionOrNull()
-                        if (failure != null) {
-                            reportBackendFailure(failure)
-                            showIdentityRecovery()
-                        }
+                        if (initialRestorePending) restoreIdentityOrOfferRetry()
                     } finally {
                         actorTransition.unlock()
                     }
@@ -593,6 +690,7 @@ constructor(
         crossinline block: suspend () -> T,
     ): Result<T> = runCatching { block() }.onFailure { failure ->
         if (failure is CancellationException || failure !is Exception) throw failure
+        currentCoroutineContext().ensureActive()
     }
 
     /**
@@ -603,7 +701,8 @@ constructor(
      */
     @Suppress("UnusedParameter")
     fun joinActivity(activityId: IturActivityId, context: Context) {
-        viewModelScope.launch {
+        viewModelScope.launch(actorOperations) {
+            if (identityRecoveryPending) return@launch
             initialRestoreSettled.first { it }
             if (!actorTransition.tryLock()) return@launch
             if (!canBeginActivityTransition()) {
@@ -613,9 +712,7 @@ constructor(
             val previousState = _uiState.value
             _uiState.value = MapUiState.Loading
             try {
-                val user = currentUser.value ?: userRepository.getCurrentUser().also {
-                    _currentUser.value = it
-                }
+                val user = requireNotNull(currentUser.value)
 
                 // MEMB-4B18/MEMB-7A05: joining a second, different ONGOING activity is rejected
                 // server-side; check first for a specific message. Already being a member of
@@ -624,6 +721,7 @@ constructor(
 
                 // Join the activity.
                 val result = activityRepository.addParticipant(activityId, user.id)
+                currentCoroutineContext().ensureActive()
                 // Change the UI state.
                 when (result) {
                     is DataResult.Success -> triggerOngoingState(result.data)
@@ -637,7 +735,10 @@ constructor(
                         _uiState.value =
                             MapUiState.Error("Activity ${result.id} not found")
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
                 val message = "Failed to join activity $activityId"
                 Log.e("MapViewModel", message, e)
                 val userId = _currentUser.value?.id
@@ -659,7 +760,8 @@ constructor(
      * Stop participating in the current activity.
      */
     fun leaveActivity() {
-        viewModelScope.launch {
+        viewModelScope.launch(actorOperations) {
+            if (identityRecoveryPending) return@launch
             // If there is an ongoing activity...
             _ongoingActivityId.value?.let { activityId ->
                 val previousState = _uiState.value
@@ -672,6 +774,7 @@ constructor(
                             // CAUTION: it needs to happen before removing the participant,
                             // thus revoking write access.
                             locationsRepository.removeForActivity(activityId)
+                            currentCoroutineContext().ensureActive()
                             requireSuccessfulBackendWrite(
                                 activityRepository.updateActivityStatus(
                                     activityId,
@@ -684,15 +787,20 @@ constructor(
                             // thus revoking write access.
                             locationsRepository.removeForParticipant(it.id, activityId)
                         }
+                        currentCoroutineContext().ensureActive()
                         // Remove the participants from the activity.
                         requireSuccessfulBackendWrite(
                             activityRepository.removeParticipant(activityId, it.id),
                         )
+                        currentCoroutineContext().ensureActive()
                     }
 
                     // Set the next state.
                     triggerIdleState("You are no longer participating in an activity")
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
                     val message = "Failed to leave activity $activityId"
                     Log.e("MapViewModel", message, e)
                     reportBackendFailure(e)
@@ -729,7 +837,10 @@ constructor(
     }
 
     suspend fun triggerOngoingState(activityId: IturActivityId, context: Context) {
+        if (identityRecoveryPending) return
+        val generation = identityGeneration
         val result = activityRepository.getActivity(activityId)
+        if (generation != identityGeneration) return
         when (result) {
             is DataResult.Success ->
                 triggerOngoingState(activity = result.data)
@@ -759,28 +870,29 @@ constructor(
     }
 
     private suspend fun triggerOngoingState(activity: IturActivity) {
+        val generation = identityGeneration
+        currentCoroutineContext().ensureActive()
         if (_ongoingActivityId.value != activity.id) locationReports.invalidate()
         // Keep a record of activity's organiser ID.
         _organizerId.value = activity.organizerId
         // Select the joined activity as the current one.
         _ongoingActivityId.value = activity.id
-        locationsRepository.reconcileObservation(activity.locationObservationScope())
-        val locations = activity.activeLocations(locationsRepository.getForActivity(activity.id))
+        val locations = reconcileCurrentLocations(activity, generation) ?: return
         latestLocationSnapshot = locations
         participantSignals.restore(activity, currentUser.value?.id)
         // Show the ongoing activity state.
         _participantLocations.value = locations
-        val organizer = runCatching {
+        val organizer = runCatchingRecoverable {
             userRepository.getAll(listOf(activity.organizerId))
                 .firstOrNull() ?: AnonymousUser(activity.organizerId)
         }.getOrElse { failure ->
-            if (failure is CancellationException) throw failure
             // User profiles are not required to restore the activity. In particular, a
             // participant can read their activity without being allowed to read the organizer's
             // private profile; preserve the backend-derived ongoing state with an ID-only label.
             Log.w("MapViewModel", "Organizer profile unavailable; using its activity ID", failure)
             AnonymousUser(activity.organizerId)
         }
+        if (generation != identityGeneration) return
         _uiState.value = Ongoing(
             activity = activity,
             organizer = organizer,
@@ -798,6 +910,16 @@ constructor(
         )
     }
 
+    private suspend fun reconcileCurrentLocations(
+        activity: IturActivity,
+        generation: Long,
+    ): List<ParticipantLocation>? {
+        locationsRepository.reconcileObservation(activity.locationObservationScope())
+        if (generation != identityGeneration) return null
+        val locations = activity.activeLocations(locationsRepository.getForActivity(activity.id))
+        return locations.takeIf { generation == identityGeneration }
+    }
+
     /**
      * One polling tick for operator broadcasts on the current ongoing activity (UC-ACTIVITY-007):
      * notifies (system notification plus in-app banner via [latestBroadcast]) for each broadcast
@@ -808,43 +930,60 @@ constructor(
      */
     suspend fun pollBroadcastsOnce() {
         val activityId = _ongoingActivityId.value ?: return
+        val generation = identityGeneration
         try {
-            activityRepository.getBroadcastsSince(activityId, lastBroadcastSeen).forEach { broadcast ->
-                broadcastNotifier.notify(broadcast)
-                _latestBroadcast.value = broadcast
-                lastBroadcastSeen = broadcast.sentOn
-            }
-        } catch (e: Exception) {
-            Log.e("MapViewModel", "Failed to poll broadcasts for $activityId", e)
-            reportBackendFailure(e)
-        }
-    }
-
-    private suspend fun refreshParticipantMembership() {
-        val activityId = _ongoingActivityId.value ?: return
-        val signalVersion = participantSignals.mutationVersion
-        try {
-            val activity = activityRepository.getActivity(activityId).dataOrNullOrThrow() ?: return
-            locationsRepository.reconcileObservation(activity.locationObservationScope())
-            if (_ongoingActivityId.value == activityId) {
-                val locations = activity.activeLocations(latestLocationSnapshot)
-                _participantLocations.value = locations
-                val freshActivity = participantSignals.refresh(activity, currentUser.value?.id, signalVersion)
-                val current = _uiState.value as? Ongoing
-                if (current?.activity?.id == activityId) {
-                    _organizerId.value = activity.organizerId
-                    _uiState.value = current.copy(
-                        activity = freshActivity,
-                        participantIds = activity.participantIds,
-                        locations = locations,
-                    )
+            val broadcasts = activityRepository.getBroadcastsSince(activityId, lastBroadcastSeen)
+            if (generation == identityGeneration) {
+                broadcasts.forEach { broadcast ->
+                    broadcastNotifier.notify(broadcast)
+                    _latestBroadcast.value = broadcast
+                    lastBroadcastSeen = broadcast.sentOn
                 }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e("MapViewModel", "Failed to refresh participant locations for $activityId", e)
-            reportBackendFailure(e)
+            if (generation == identityGeneration) {
+                Log.e("MapViewModel", "Failed to poll broadcasts for $activityId", e)
+                reportBackendFailure(e)
+            }
+        }
+    }
+
+    private suspend fun refreshParticipantMembership() {
+        val activityId = _ongoingActivityId.value ?: return
+        val generation = identityGeneration
+        val signalVersion = participantSignals.mutationVersion
+        try {
+            val activity = activityRepository.getActivity(activityId).dataOrNullOrThrow() ?: return
+            if (generation == identityGeneration) {
+                locationsRepository.reconcileObservation(activity.locationObservationScope())
+                if (generation == identityGeneration && _ongoingActivityId.value == activityId) {
+                    publishRefreshedMembership(activity, signalVersion)
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (generation == identityGeneration) {
+                Log.e("MapViewModel", "Failed to refresh participant locations for $activityId", e)
+                reportBackendFailure(e)
+            }
+        }
+    }
+
+    private fun publishRefreshedMembership(activity: IturActivity, signalVersion: Long) {
+        val locations = activity.activeLocations(latestLocationSnapshot)
+        _participantLocations.value = locations
+        val freshActivity = participantSignals.refresh(activity, currentUser.value?.id, signalVersion)
+        val current = _uiState.value as? Ongoing
+        if (current?.activity?.id == activity.id) {
+            _organizerId.value = activity.organizerId
+            _uiState.value = current.copy(
+                activity = freshActivity,
+                participantIds = activity.participantIds,
+                locations = locations,
+            )
         }
     }
 
@@ -861,8 +1000,6 @@ constructor(
         report: QueuedLocationReport,
         previousState: MapUiState,
     ) {
-        // Preserve this callback's pre-instrumentation semantics: it reports and absorbs update
-        // failures (including cancellation) rather than changing coroutine behavior.
         Log.e(
             "MapViewModel",
             "Failed to update the location of user ${report.userId.value} in activity ${report.activityId.value}",
@@ -889,14 +1026,35 @@ constructor(
                 report.location,
                 report.measurement,
             )
+            currentCoroutineContext().ensureActive()
             report.measurement.complete(LocationReportOutcome.SUCCESS)
         } catch (e: CancellationException) {
             report.measurement.complete(LocationReportOutcome.CANCELLED)
             throw e
         } catch (e: Exception) {
-            handleLocationUpdateFailure(e, report, previousState)
-            report.measurement.complete(LocationReportOutcome.FAILED)
+            publishLocationWriteFailure(e, report, previousState)
         }
+    }
+
+    private suspend fun publishLocationWriteFailure(
+        failure: Exception,
+        report: QueuedLocationReport,
+        previousState: MapUiState,
+    ) {
+        val outcome = try {
+            withContext(Dispatchers.Main.immediate) {
+                if (_currentUser.value?.id == report.userId && _ongoingActivityId.value == report.activityId) {
+                    handleLocationUpdateFailure(failure, report, previousState)
+                    LocationReportOutcome.FAILED
+                } else {
+                    LocationReportOutcome.CANCELLED
+                }
+            }
+        } catch (cancellation: CancellationException) {
+            report.measurement.complete(LocationReportOutcome.CANCELLED)
+            throw cancellation
+        }
+        report.measurement.complete(outcome)
     }
 
     private fun startLocationReports() {
