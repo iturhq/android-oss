@@ -1109,10 +1109,12 @@ class FirebaseActivityRepositoryTest {
         val peer = UserId("canonicalPeer")
         val docRef = mockk<DocumentReference>()
         every { activitiesCollection.document(ACTIVITY_ID.value) } returns docRef
-        every { docRef.get() } returns successfulTask(mockk {
-            every { exists() } returns true
-            every { toObject(IturActivityDTO::class.java) } returns ACTIVITY_DTO.copy(participantIds = emptyList())
-        })
+        every { docRef.get() } returns successfulTask(
+            mockk {
+                every { exists() } returns true
+                every { toObject(IturActivityDTO::class.java) } returns ACTIVITY_DTO.copy(participantIds = emptyList())
+            },
+        )
         val hydratedRepository = FirebaseActivityRepository(
             firestore,
             mockk<BackendHealthReporter>(relaxed = true),
@@ -1133,10 +1135,12 @@ class FirebaseActivityRepositoryTest {
         var members = setOf(PARTICIPANT_ID.value, peer.value)
         val docRef = mockk<DocumentReference>()
         every { activitiesCollection.document(ACTIVITY_ID.value) } returns docRef
-        every { docRef.get() } returns successfulTask(mockk {
-            every { exists() } returns true
-            every { toObject(IturActivityDTO::class.java) } returns ACTIVITY_DTO
-        })
+        every { docRef.get() } returns successfulTask(
+            mockk {
+                every { exists() } returns true
+                every { toObject(IturActivityDTO::class.java) } returns ACTIVITY_DTO
+            },
+        )
         val hydratedRepository = FirebaseActivityRepository(
             firestore,
             mockk<BackendHealthReporter>(relaxed = true),

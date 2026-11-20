@@ -26,15 +26,15 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
-import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.doubleClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.printToLog
 import androidx.core.content.ContextCompat
 import androidx.credentials.CustomCredential
@@ -184,7 +184,9 @@ class FirebaseActorSignInTest {
         }
     }
 
-    @get:Rule(order = 0) val hilt = HiltAndroidRule(this)
+    @get:Rule(order = 0)
+    val hilt = HiltAndroidRule(this)
+
     @get:Rule(order = 1)
     val permissions = TestRule { base, description ->
         val grant = GrantPermissionRule.grant(*actorPermissions(description.methodName))
@@ -200,8 +202,12 @@ class FirebaseActorSignInTest {
             description,
         )
     }
-    @get:Rule(order = 2) val compose = createEmptyComposeRule()
-    @get:Rule(order = 3) val testName = TestName()
+
+    @get:Rule(order = 2)
+    val compose = createEmptyComposeRule()
+
+    @get:Rule(order = 3)
+    val testName = TestName()
     private var scenario: ActivityScenario<MainActivity>? = null
     private var mapScenario: ActivityScenario<HiltTestActivity>? = null
     private var qrNotificationFlags = emptyList<String>()
@@ -1013,10 +1019,9 @@ class FirebaseActorSignInTest {
         )
     }
 
-    private fun executeDeviceShell(command: String): String =
-        ParcelFileDescriptor.AutoCloseInputStream(
-            InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command),
-        ).bufferedReader().use { it.readText() }
+    private fun executeDeviceShell(command: String): String = ParcelFileDescriptor.AutoCloseInputStream(
+        InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command),
+    ).bufferedReader().use { it.readText() }
 
     private fun hasTag(tag: String): Boolean = runCatching {
         compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
@@ -1120,7 +1125,9 @@ class FirebaseActorSignInTest {
     private fun settleNotificationsForModernQrChecks() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             testName.methodName !in MODERN_QR_CHECKS
-        ) return
+        ) {
+            return
+        }
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val permission = Manifest.permission.POST_NOTIFICATIONS
         if (ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED) return

@@ -60,8 +60,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emptyFlow
-import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.stateIn
@@ -142,6 +142,7 @@ constructor(
     private var initialRestorePending = true
     private var initialRestoreRunning = false
     private val initialRestoreSettled = MutableStateFlow(false)
+
     // Identity changes must not race admission or another identity transition.
     private val actorTransition = Mutex()
     private val locationReports = LocationReportController(
@@ -540,7 +541,10 @@ constructor(
         return when (val reservation = activityRepository.getActiveActivityId(user.id)) {
             is DataResult.Success -> if (reservation.data == null) {
                 true
-            } else { restoreReservedActivity(requireNotNull(reservation.data)); false }
+            } else {
+                restoreReservedActivity(requireNotNull(reservation.data))
+                false
+            }
             is DataResult.Error, is DataResult.NotFound -> {
                 _uiState.value = MapUiState.Error("Couldn't check your current activity. Try again.")
                 false
