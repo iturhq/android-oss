@@ -84,6 +84,8 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.Assume.assumeTrue
+import org.junit.rules.TestRule
+import org.junit.runners.model.Statement
 import org.maplibre.android.MapLibre
 import org.maplibre.android.WellKnownTileServer
 import java.util.UUID
@@ -154,7 +156,21 @@ class FirebaseActorSignInTest {
     }
 
     @get:Rule(order = 0) val hilt = HiltAndroidRule(this)
-    @get:Rule(order = 1) val permissions = GrantPermissionRule.grant(*actorPermissions())
+    @get:Rule(order = 1)
+    val permissions = TestRule { base, description ->
+        val grant = GrantPermissionRule.grant(*actorPermissions(description.methodName))
+        grant.apply(
+            object : Statement() {
+                override fun evaluate() {
+                    if (description.methodName == NOTIFICATION_DENIAL_TEST) {
+                        setNotificationPermissionDeniedByUser()
+                    }
+                    base.evaluate()
+                }
+            },
+            description,
+        )
+    }
     @get:Rule(order = 2) val compose = createEmptyComposeRule()
     private var scenario: ActivityScenario<MainActivity>? = null
     private var mapScenario: ActivityScenario<HiltTestActivity>? = null
@@ -687,7 +703,6 @@ class FirebaseActorSignInTest {
         val organizer = createOrganizerActivity()
         val message = "Permission fallback ${UUID.randomUUID()}"
         try {
-            setNotificationPermissionDeniedByUser()
             assertEquals(
                 PackageManager.PERMISSION_DENIED,
                 ContextCompat.checkSelfPermission(
@@ -1026,11 +1041,13 @@ class ActorLocationClient : LocationClient {
     }
 }
 
-private fun actorPermissions(): Array<String> = buildList {
+private const val NOTIFICATION_DENIAL_TEST = "notificationPermissionDenialKeepsTheInAppBroadcast"
+
+private fun actorPermissions(methodName: String?): Array<String> = buildList {
     add(Manifest.permission.ACCESS_FINE_LOCATION)
     add(Manifest.permission.ACCESS_COARSE_LOCATION)
     add(Manifest.permission.CAMERA)
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && methodName != NOTIFICATION_DENIAL_TEST) {
         add(Manifest.permission.POST_NOTIFICATIONS)
     }
 }.toTypedArray()
