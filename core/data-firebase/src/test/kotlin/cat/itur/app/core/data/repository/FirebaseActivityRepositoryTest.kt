@@ -1207,7 +1207,7 @@ class FirebaseActivityRepositoryTest {
         val result = hydratedRepository.getActivity(ACTIVITY_ID)
 
         assertIs<DataResult.Success<IturActivity>>(result)
-        assertEquals(listOf(peer), result.data.participantIds)
+        assertEquals(listOf(ORGANIZER_ID, peer), result.data.participantIds)
         assertEquals(ORGANIZER_ID, result.data.organizerId)
     }
 
