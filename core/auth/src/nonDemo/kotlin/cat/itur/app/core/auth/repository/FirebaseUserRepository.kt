@@ -7,8 +7,6 @@ package cat.itur.app.core.auth.repository
 
 import android.content.Context
 import android.content.SharedPreferences
-import android.util.Log
-import androidx.core.content.edit
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
@@ -20,6 +18,7 @@ import androidx.credentials.exceptions.NoCredentialException
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import cat.itur.app.core.auth.config.GoogleSignInConfig
+import cat.itur.app.core.auth.health.reportAnonymousAuthFailed
 import cat.itur.app.core.auth.health.reportFirebaseAuthFailed
 import cat.itur.app.core.auth.health.reportFirebaseAuthSucceeded
 import cat.itur.app.core.data.health.BackendHealthReporter
@@ -32,27 +31,37 @@ import cat.itur.app.core.domain.model.User
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.FirebaseNetworkException
+import com.google.firebase.auth.AuthCredential
+import com.google.firebase.auth.AuthResult
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthException
+import com.google.firebase.auth.FirebaseAuthUserCollisionException
+import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.firestore.FieldPath
 import com.google.firebase.firestore.FirebaseFirestore
 import dagger.Lazy
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 import java.util.UUID
 import javax.inject.Inject
+import javax.inject.Singleton
 import kotlin.coroutines.resume
 
 /** The Android credential chooser is the external identity-provider boundary. */
 open class GoogleCredentialSource @Inject constructor() {
-    open suspend fun getCredential(context: Context, request: GetCredentialRequest): GetCredentialResponse =
-        CredentialManager.create(context).getCredential(context = context, request = request)
+    open suspend fun getCredential(context: Context, request: GetCredentialRequest): GetCredentialResponse = CredentialManager.create(context).getCredential(context = context, request = request)
 }
 
 /** A [cat.itur.app.core.data.repository.UserRepository] that uses Firebase Authentication. */
+@Singleton
 class FirebaseUserRepository @Inject constructor(
     private val firebaseAuth: FirebaseAuth,
     @ApplicationContext private val context: Context,
@@ -73,7 +82,7 @@ class FirebaseUserRepository @Inject constructor(
             EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
         )
     }
-    private var currentUser: User? = null
+    private val authMutex = Mutex()
 
     internal constructor(
         firebaseAuth: FirebaseAuth,
@@ -94,43 +103,52 @@ class FirebaseUserRepository @Inject constructor(
         securePreferencesFactory?.let { this.securePreferencesFactory = it }
     }
 
-    override suspend fun getCurrentUser(): User {
-        // Firebase restores a persisted session asynchronously during process startup. Reading
-        // currentUser before its first auth-state callback can transiently return null and make a
-        // signed-in organizer look anonymous for the rest of MapViewModel's one-shot restore.
-        // The listener is guaranteed an initial callback, including for a genuinely signed-out
-        // session, so wait for that authoritative snapshot before choosing the anonymous path.
-        currentUser?.let { return it }
+    override suspend fun getCurrentUser(): User = authMutex.withLock {
+        // Firebase's initial callback establishes whether it restored a persisted session.
         val firebaseUser = awaitInitialAuthState()
-        return firebaseUser?.let {
-            // There is a Firebase Auth user, return this.
-            Log.d("FirebaseUserRepo", "Registered user found: ${it.uid}")
-            User.RegisteredUser(
-                id = UserId(it.uid),
-                name = it.displayName,
-                email = it.email,
-            )
-        } ?: run {
-            // There is no Firebase Auth user; retrieve or create an anonymous device ID.
-            val securePrefs = securePreferencesFactory(context)
-            val deviceId = securePrefs.getString("device_uuid", null)
-                ?: run {
-                    // Migrate from legacy plain SharedPreferences if a UUID is stored there.
-                    val legacyPrefs =
-                        context.getSharedPreferences("itur_prefs", Context.MODE_PRIVATE)
-                    val id = legacyPrefs.getString("device_uuid", null)
-                        ?: UUID.randomUUID().toString()
-                    securePrefs.edit { putString("device_uuid", id) }
-                    if (legacyPrefs.contains("device_uuid")) {
-                        legacyPrefs.edit { remove("device_uuid") }
-                    }
-                    id
-                }
+        if (firebaseUser == null || firebaseUser.isAnonymous) {
+            withContext(Dispatchers.IO) { preserveInstallationId() }
+        }
+        (firebaseUser ?: createAnonymousSession()).toUser()
+    }
 
-            Log.d("FirebaseUserRepo", "Anonymous user found: $deviceId")
-            User.AnonymousUser(id = UserId(deviceId))
+    private suspend fun createAnonymousSession(): FirebaseUser {
+        try {
+            // Cancelling await leaves the Firebase task running. Keep the lock until the task
+            // finishes so a cancelled caller cannot race with later Firebase auth mutations.
+            val result = withContext(NonCancellable) { firebaseAuth.signInAnonymously().await() }
+            val user = checkNotNull(result.user) { "Firebase did not return an anonymous session" }
+            check(user.isAnonymous) { "Firebase returned an unexpected session type" }
+            backendHealthReporter.get().reportFirebaseAuthSucceeded("Anonymous authentication completed")
+            return user
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (failure: Exception) {
+            backendHealthReporter.get().reportAnonymousAuthFailed()
+            throw failure
         }
     }
+
+    private fun preserveInstallationId() {
+        val securePrefs = securePreferencesFactory(context)
+        if (securePrefs.getString(INSTALLATION_ID_KEY, null) != null) return
+
+        val legacyPrefs = context.getSharedPreferences("itur_prefs", Context.MODE_PRIVATE)
+        val legacyId = legacyPrefs.getString(INSTALLATION_ID_KEY, null)
+        val id = legacyId ?: UUID.randomUUID().toString()
+        // Only retire the plaintext value after its encrypted replacement is durable.
+        if (securePrefs.edit().putString(INSTALLATION_ID_KEY, id).commit() && legacyId != null) {
+            legacyPrefs.edit().remove(INSTALLATION_ID_KEY).apply()
+        }
+    }
+
+    private fun FirebaseUser.toUser(): User = if (isAnonymous) {
+        User.AnonymousUser(UserId(uid))
+    } else {
+        toRegisteredUser()
+    }
+
+    private fun FirebaseUser.toRegisteredUser() = User.RegisteredUser(UserId(uid), displayName, email)
 
     private suspend fun awaitInitialAuthState() = suspendCancellableCoroutine { continuation ->
         lateinit var listener: FirebaseAuth.AuthStateListener
@@ -168,18 +186,16 @@ class FirebaseUserRepository @Inject constructor(
                 val googleIdTokenCredential = GoogleIdTokenCredential.createFrom(credential.data)
                 val firebaseCredential =
                     GoogleAuthProvider.getCredential(googleIdTokenCredential.idToken, null)
-                val authResult = firebaseAuth.signInWithCredential(firebaseCredential).await()
-
-                authResult.user?.let { firebaseUser ->
-                    User.RegisteredUser(
-                        id = UserId(firebaseUser.uid),
-                        name = firebaseUser.displayName,
-                        email = firebaseUser.email,
-                    ).also { currentUser = it }
-                }?.also {
-                    backendHealthReporter.get().reportFirebaseAuthSucceeded("Google sign-in completed")
-                }?.let(SignInResult::Success)
-                    ?: SignInFailureReason.UNEXPECTED.asReportedFailure()
+                authMutex.withLock {
+                    val authResult = withContext(NonCancellable) { authenticateGoogle(firebaseCredential) }
+                    val firebaseUser = authResult.user
+                    if (firebaseUser == null || firebaseUser.isAnonymous) {
+                        SignInFailureReason.UNEXPECTED.asReportedFailure()
+                    } else {
+                        backendHealthReporter.get().reportFirebaseAuthSucceeded("Google sign-in completed")
+                        SignInResult.Success(firebaseUser.toRegisteredUser())
+                    }
+                }
             } else {
                 SignInFailureReason.UNEXPECTED.asReportedFailure()
             }
@@ -202,10 +218,24 @@ class FirebaseUserRepository @Inject constructor(
         }
     }
 
-    override suspend fun signOut() {
+    private suspend fun authenticateGoogle(credential: AuthCredential): AuthResult {
+        val user = awaitInitialAuthState()
+        if (user?.isAnonymous == true) {
+            try {
+                return user.linkWithCredential(credential).await()
+            } catch (collision: FirebaseAuthUserCollisionException) {
+                if (collision.errorCode != "ERROR_CREDENTIAL_ALREADY_IN_USE") throw collision
+                // An existing Firebase account keeps its own UID and server records.
+            }
+        }
+        return firebaseAuth.signInWithCredential(credential).await()
+    }
+
+    override suspend fun signOut(): Unit = authMutex.withLock {
         try {
-            firebaseAuth.signOut()
-            currentUser = null
+            if (firebaseAuth.currentUser?.isAnonymous != true) {
+                firebaseAuth.signOut()
+            }
             backendHealthReporter.get().reportFirebaseAuthSucceeded("Sign-out completed")
         } catch (cancellation: CancellationException) {
             throw cancellation
@@ -243,6 +273,8 @@ private fun FirebaseAuthException.toSignInFailureReason(): SignInFailureReason =
 } else {
     SignInFailureReason.UNEXPECTED
 }
+
+private const val INSTALLATION_ID_KEY = "device_uuid"
 
 private val CONFIGURATION_ERROR_CODES = setOf(
     "ERROR_APP_NOT_AUTHORIZED",

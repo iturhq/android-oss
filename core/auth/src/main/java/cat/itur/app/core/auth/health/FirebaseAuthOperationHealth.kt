@@ -28,6 +28,14 @@ internal fun BackendHealthReporter.reportFirebaseAuthFailed(reason: SignInFailur
         SignInFailureReason.SERVICE_UNAVAILABLE -> "Google sign-in service is unavailable"
         SignInFailureReason.UNEXPECTED -> "Google sign-in failed unexpectedly"
     }
+    reportAuthOperationFailed(summary)
+}
+
+internal fun BackendHealthReporter.reportAnonymousAuthFailed() {
+    reportAuthOperationFailed("Anonymous authentication failed")
+}
+
+private fun BackendHealthReporter.reportAuthOperationFailed(summary: String) {
     runCatching {
         report(
             BackendServiceIds.FIREBASE_AUTH,

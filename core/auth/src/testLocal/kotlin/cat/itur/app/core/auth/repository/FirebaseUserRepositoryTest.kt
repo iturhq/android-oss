@@ -24,10 +24,12 @@ import cat.itur.app.core.data.repository.SignInResult
 import cat.itur.app.core.domain.id.UserId
 import cat.itur.app.core.domain.model.User
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.google.firebase.FirebaseNetworkException
 import com.google.firebase.auth.AuthCredential
 import com.google.firebase.auth.AuthResult
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthException
+import com.google.firebase.auth.FirebaseAuthUserCollisionException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.firestore.CollectionReference
@@ -59,17 +61,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
-/**
- * Covers the two [FirebaseUserRepository] branches reachable without a real Android runtime:
- * [FirebaseUserRepository.getCurrentUser]'s Firebase-Auth-backed path, [FirebaseUserRepository.signOut],
- * and [FirebaseUserRepository.getAll] (the only Firestore-touching method here). Deliberately not covered:
- * - `getCurrentUser()`'s anonymous-device-ID fallback, which needs a real Android Keystore via
- *   `MasterKey`/`EncryptedSharedPreferences` -- not reproducible in a plain JVM unit test.
- * - `signIn()`, which drives `CredentialManager`/`GoogleIdTokenCredential` -- Android platform
- *   integration, not Firebase/Firestore behavior.
- * Both would need Robolectric or an instrumented test to exercise meaningfully; out of proportion
- * for Firebase-repository test coverage specifically.
- */
+/** Tests authentication and migration at the Firebase and Android credential boundaries. */
 class FirebaseUserRepositoryTest {
     private val firebaseAuth = mockk<FirebaseAuth>(relaxed = true)
     private val context = mockk<Context>(relaxed = true)
@@ -85,6 +77,7 @@ class FirebaseUserRepositoryTest {
     @BeforeTest
     fun setUp() {
         mockkStatic(FirebaseFirestore::class)
+        every { firebaseAuth.currentUser } returns null
         every { firebaseAuth.addAuthStateListener(any()) } answers {
             firstArg<FirebaseAuth.AuthStateListener>().onAuthStateChanged(firebaseAuth)
         }
@@ -101,6 +94,7 @@ class FirebaseUserRepositoryTest {
     fun `GIVEN a signed-in Firebase Auth user WHEN getting the current user THEN returns a mapped RegisteredUser`() = runBlocking {
         val firebaseUser = mockk<FirebaseUser> {
             every { uid } returns "uid-1"
+            every { isAnonymous } returns false
             every { displayName } returns "Jane Doe"
             every { email } returns "jane@example.com"
         }
@@ -120,6 +114,7 @@ class FirebaseUserRepositoryTest {
         every { firebaseAuth.addAuthStateListener(capture(listener)) } returns Unit
         val firebaseUser = mockk<FirebaseUser> {
             every { uid } returns "restored-uid"
+            every { isAnonymous } returns false
             every { displayName } returns "Restored User"
             every { email } returns "restored@example.com"
         }
@@ -148,54 +143,94 @@ class FirebaseUserRepositoryTest {
     }
 
     @Test
-    fun `GIVEN an encrypted anonymous device ID WHEN getting the current user THEN returns that stable anonymous user`() = runBlocking {
-        val securePrefs = mockk<SharedPreferences>()
-        every { firebaseAuth.currentUser } returns null
-        every { securePrefs.getString("device_uuid", null) } returns "secure-device-id"
+    fun `GIVEN a persisted Firebase anonymous session WHEN restoring THEN returns its authenticated UID`() = runBlocking {
+        val firebaseUser = anonymousFirebaseUser()
+        every { firebaseAuth.currentUser } returns firebaseUser
+        val securePrefs = mockk<SharedPreferences> {
+            every { getString("device_uuid", null) } returns "secure-device-id"
+        }
 
         val user = repositoryWithSecurePreferences(securePrefs).getCurrentUser()
 
-        assertEquals(User.AnonymousUser(UserId("secure-device-id")), user)
+        assertEquals(User.AnonymousUser(UserId("firebase-anonymous")), user)
+        verify(exactly = 0) { firebaseAuth.signInAnonymously() }
         verify(exactly = 0) { context.getSharedPreferences(any(), any()) }
     }
 
     @Test
-    fun `GIVEN a legacy anonymous device ID WHEN getting the current user THEN migrates it into encrypted storage and clears legacy storage`() = runBlocking {
-        val securePrefs = mockk<SharedPreferences>()
-        val encryptedEditor = mockk<SharedPreferences.Editor>(relaxed = true)
-        val legacyPrefs = mockk<SharedPreferences>()
+    fun `GIVEN a legacy device ID WHEN bootstrapping THEN migrates it and returns the Firebase UID`() = runBlocking {
+        val (securePrefs, encryptedEditor, legacyPrefs) = installationStores("legacy-device-id")
         val legacyEditor = mockk<SharedPreferences.Editor>(relaxed = true)
-        every { firebaseAuth.currentUser } returns null
-        every { securePrefs.getString("device_uuid", null) } returns null
-        every { securePrefs.edit() } returns encryptedEditor
-        every { context.getSharedPreferences("itur_prefs", Context.MODE_PRIVATE) } returns legacyPrefs
-        every { legacyPrefs.getString("device_uuid", null) } returns "legacy-device-id"
-        every { legacyPrefs.contains("device_uuid") } returns true
         every { legacyPrefs.edit() } returns legacyEditor
+        every { firebaseAuth.signInAnonymously() } returns successfulTask(authResult(anonymousFirebaseUser()))
 
         val user = repositoryWithSecurePreferences(securePrefs).getCurrentUser()
 
-        assertEquals(User.AnonymousUser(UserId("legacy-device-id")), user)
+        assertEquals(User.AnonymousUser(UserId("firebase-anonymous")), user)
         verify(exactly = 1) { encryptedEditor.putString("device_uuid", "legacy-device-id") }
         verify(exactly = 1) { legacyEditor.remove("device_uuid") }
     }
 
     @Test
-    fun `GIVEN neither store has an anonymous device ID WHEN getting the current user THEN creates and persists one`() = runBlocking {
-        val securePrefs = mockk<SharedPreferences>()
-        val encryptedEditor = mockk<SharedPreferences.Editor>(relaxed = true)
-        val legacyPrefs = mockk<SharedPreferences>()
-        every { firebaseAuth.currentUser } returns null
-        every { securePrefs.getString("device_uuid", null) } returns null
-        every { securePrefs.edit() } returns encryptedEditor
-        every { context.getSharedPreferences("itur_prefs", Context.MODE_PRIVATE) } returns legacyPrefs
-        every { legacyPrefs.getString("device_uuid", null) } returns null
-        every { legacyPrefs.contains("device_uuid") } returns false
+    fun `GIVEN encrypted write failure WHEN bootstrapping THEN preserves the legacy ID`() = runBlocking {
+        val (securePrefs, encryptedEditor, legacyPrefs) = installationStores("legacy-device-id")
+        every { encryptedEditor.commit() } returns false
+        every { firebaseAuth.signInAnonymously() } returns successfulTask(authResult(anonymousFirebaseUser()))
 
-        val user = assertIs<User.AnonymousUser>(repositoryWithSecurePreferences(securePrefs).getCurrentUser())
+        assertEquals(
+            User.AnonymousUser(UserId("firebase-anonymous")),
+            repositoryWithSecurePreferences(securePrefs).getCurrentUser(),
+        )
+        verify(exactly = 0) { legacyPrefs.edit() }
+    }
 
-        assertTrue(user.id.value.isNotBlank())
-        verify(exactly = 1) { encryptedEditor.putString("device_uuid", user.id.value) }
+    @Test
+    fun `GIVEN no stored installation ID WHEN bootstrapping THEN persists an independent UUID`() = runBlocking {
+        val (securePrefs, encryptedEditor) = installationStores(null)
+        every { firebaseAuth.signInAnonymously() } returns successfulTask(authResult(anonymousFirebaseUser()))
+        val deviceId = slot<String>()
+        every { encryptedEditor.putString("device_uuid", capture(deviceId)) } returns encryptedEditor
+
+        assertEquals(
+            User.AnonymousUser(UserId("firebase-anonymous")),
+            repositoryWithSecurePreferences(securePrefs).getCurrentUser(),
+        )
+        assertEquals(java.util.UUID.fromString(deviceId.captured).toString(), deviceId.captured)
+        verify(exactly = 1) { encryptedEditor.commit() }
+    }
+
+    @Test
+    fun `GIVEN concurrent restores WHEN Firebase has no session THEN one anonymous session serves both callers`() = runBlocking {
+        val securePrefs = installationStores(null).first
+        var current: FirebaseUser? = null
+        val firebaseUser = anonymousFirebaseUser()
+        every { firebaseAuth.currentUser } answers { current }
+        every { firebaseAuth.signInAnonymously() } answers {
+            current = firebaseUser
+            successfulTask(authResult(firebaseUser))
+        }
+        val repo = repositoryWithSecurePreferences(securePrefs)
+
+        val first = async(start = CoroutineStart.UNDISPATCHED) { repo.getCurrentUser() }
+        val second = async(start = CoroutineStart.UNDISPATCHED) { repo.getCurrentUser() }
+
+        assertEquals(User.AnonymousUser(UserId("firebase-anonymous")), first.await())
+        assertEquals(first.await(), second.await())
+        verify(exactly = 1) { firebaseAuth.signInAnonymously() }
+    }
+
+    @Test
+    fun `GIVEN offline anonymous bootstrap WHEN recovering THEN retries without emitting a synthetic user`() = runBlocking {
+        val securePrefs = installationStores(null).first
+        val failure = FirebaseNetworkException("offline")
+        val result = authResult(anonymousFirebaseUser())
+        every { firebaseAuth.signInAnonymously() } returnsMany
+            listOf(failedTask(failure), successfulTask(result))
+        val repo = repositoryWithSecurePreferences(securePrefs)
+
+        assertFailsWith<FirebaseNetworkException> { repo.getCurrentUser() }
+        assertEquals(User.AnonymousUser(UserId("firebase-anonymous")), repo.getCurrentUser())
+        verify(exactly = 2) { firebaseAuth.signInAnonymously() }
     }
 
     // --- signOut ---
@@ -288,6 +323,7 @@ class FirebaseUserRepositoryTest {
             every { GoogleAuthProvider.getCredential("id-token", null) } returns firebaseCredential
             val firebaseUser = mockk<FirebaseUser> {
                 every { uid } returns "signed-in-id"
+                every { isAnonymous } returns false
                 every { displayName } returns "Signed In"
                 every { email } returns "signed-in@example.com"
             }
@@ -303,6 +339,57 @@ class FirebaseUserRepositoryTest {
         } finally {
             unmockkStatic(GoogleAuthProvider::class)
             unmockkObject(GoogleIdTokenCredential.Companion)
+        }
+    }
+
+    @Test
+    fun `GIVEN a new Google account WHEN upgrading THEN links the authenticated anonymous UID`() = runBlocking {
+        withGoogleCredential { credential, repo ->
+            val anonymous = anonymousFirebaseUser()
+            every { firebaseAuth.currentUser } returns anonymous
+            every { anonymous.linkWithCredential(credential) } returns successfulTask(
+                authResult(registeredFirebaseUser(anonymous.uid)),
+            )
+
+            val result = assertIs<SignInResult.Success>(repo.signIn(context))
+
+            assertEquals(UserId(anonymous.uid), assertIs<User.RegisteredUser>(result.user).id)
+            verify(exactly = 0) { firebaseAuth.signInWithCredential(any()) }
+        }
+    }
+
+    @Test
+    fun `GIVEN a credential belonging to an existing Firebase account WHEN upgrading THEN signs into that account`() = runBlocking {
+        withGoogleCredential { credential, repo ->
+            val anonymous = anonymousFirebaseUser()
+            every { firebaseAuth.currentUser } returns anonymous
+            every { anonymous.linkWithCredential(credential) } returns failedTask(
+                FirebaseAuthUserCollisionException("ERROR_CREDENTIAL_ALREADY_IN_USE", "already linked"),
+            )
+            every { firebaseAuth.signInWithCredential(credential) } returns successfulTask(
+                authResult(registeredFirebaseUser("existing-google-uid")),
+            )
+
+            val result = assertIs<SignInResult.Success>(repo.signIn(context))
+
+            assertEquals(UserId("existing-google-uid"), result.user.id)
+            verify(exactly = 1) { firebaseAuth.signInWithCredential(credential) }
+            verify(exactly = 0) { firebaseAuth.signOut() }
+        }
+    }
+
+    @Test
+    fun `GIVEN another Firebase collision WHEN upgrading THEN retains the anonymous principal`() = runBlocking {
+        withGoogleCredential { credential, repo ->
+            val anonymous = anonymousFirebaseUser()
+            every { firebaseAuth.currentUser } returns anonymous
+            every { anonymous.linkWithCredential(credential) } returns failedTask(
+                FirebaseAuthUserCollisionException("ERROR_ACCOUNT_EXISTS_WITH_DIFFERENT_CREDENTIAL", "existing email"),
+            )
+
+            assertEquals(SignInResult.Failure(SignInFailureReason.UNEXPECTED), repo.signIn(context))
+            verify(exactly = 0) { firebaseAuth.signInWithCredential(any()) }
+            verify(exactly = 0) { firebaseAuth.signOut() }
         }
     }
 
@@ -367,6 +454,35 @@ class FirebaseUserRepositoryTest {
 
         verify(exactly = 1) { firebaseAuth.signOut() }
         verify(exactly = 1) { backendHealthReporter.report(any(), any()) }
+    }
+
+    @Test
+    fun `GIVEN registered sign-out WHEN restoring THEN creates an authenticated anonymous session`() = runBlocking {
+        var current: FirebaseUser? = registeredFirebaseUser("registered-uid")
+        val anonymous = anonymousFirebaseUser()
+        every { firebaseAuth.currentUser } answers { current }
+        every { firebaseAuth.signOut() } answers { current = null }
+        every { firebaseAuth.signInAnonymously() } answers {
+            current = anonymous
+            successfulTask(authResult(anonymous))
+        }
+        val repo = repositoryWithSecurePreferences(installationStores(null).first)
+        assertEquals(UserId("registered-uid"), assertIs<User.RegisteredUser>(repo.getCurrentUser()).id)
+
+        repo.signOut()
+
+        assertEquals(User.AnonymousUser(UserId("firebase-anonymous")), repo.getCurrentUser())
+        verify(exactly = 1) { firebaseAuth.signOut() }
+        verify(exactly = 1) { firebaseAuth.signInAnonymously() }
+    }
+
+    @Test
+    fun `GIVEN an anonymous session WHEN signing out THEN leaves that session intact`() = runBlocking {
+        every { firebaseAuth.currentUser } returns anonymousFirebaseUser()
+
+        repository.signOut()
+
+        verify(exactly = 0) { firebaseAuth.signOut() }
     }
 
     @Test
@@ -435,6 +551,53 @@ class FirebaseUserRepositoryTest {
 
         assertFailsWith<RuntimeException> { repository.getAll(listOf(UserId("id-1"))) }
         Unit
+    }
+
+    private fun installationStores(legacyId: String?): Triple<SharedPreferences, SharedPreferences.Editor, SharedPreferences> {
+        val encryptedEditor = mockk<SharedPreferences.Editor>()
+        val securePrefs = mockk<SharedPreferences>()
+        val legacyPrefs = mockk<SharedPreferences>()
+        every { securePrefs.getString("device_uuid", null) } returns null
+        every { securePrefs.edit() } returns encryptedEditor
+        every { encryptedEditor.putString("device_uuid", any()) } returns encryptedEditor
+        every { encryptedEditor.commit() } returns true
+        every { context.getSharedPreferences("itur_prefs", Context.MODE_PRIVATE) } returns legacyPrefs
+        every { legacyPrefs.getString("device_uuid", null) } returns legacyId
+        return Triple(securePrefs, encryptedEditor, legacyPrefs)
+    }
+
+    private fun anonymousFirebaseUser(): FirebaseUser = mockk {
+        every { uid } returns "firebase-anonymous"
+        every { isAnonymous } returns true
+    }
+
+    private fun registeredFirebaseUser(userId: String): FirebaseUser = mockk {
+        every { uid } returns userId
+        every { isAnonymous } returns false
+        every { displayName } returns "Organiser"
+        every { email } returns "organiser@example.com"
+    }
+
+    private fun authResult(firebaseUser: FirebaseUser): AuthResult = mockk {
+        every { user } returns firebaseUser
+    }
+
+    private suspend fun withGoogleCredential(test: suspend (AuthCredential, FirebaseUserRepository) -> Unit) {
+        mockkObject(GoogleIdTokenCredential.Companion)
+        mockkStatic(GoogleAuthProvider::class)
+        try {
+            val credentialManager = mockk<CredentialManager>()
+            val response = mockk<GetCredentialResponse>()
+            every { response.credential } returns googleCustomCredential()
+            coEvery { credentialManager.getCredential(any<Context>(), any<GetCredentialRequest>()) } returns response
+            every { GoogleIdTokenCredential.createFrom(any()) } returns mockk { every { idToken } returns "id-token" }
+            val firebaseCredential = mockk<AuthCredential>()
+            every { GoogleAuthProvider.getCredential("id-token", null) } returns firebaseCredential
+            test(firebaseCredential, repositoryWithCredentialManager(credentialManager))
+        } finally {
+            unmockkStatic(GoogleAuthProvider::class)
+            unmockkObject(GoogleIdTokenCredential.Companion)
+        }
     }
 
     private fun repositoryWithCredentialFailure(failure: Throwable): FirebaseUserRepository {
