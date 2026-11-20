@@ -66,6 +66,7 @@ import cat.itur.app.core.ui.theme.IturTheme
 import cat.itur.app.feature.map.HiltTestActivity
 import cat.itur.app.feature.map.ui.LocalBroadcastPollIntervalMillis
 import cat.itur.app.feature.map.ui.MapScreen
+import cat.itur.app.feature.map.ui.components.map.PERSISTENT_MAP_NATIVE_VIEW_TAG
 import com.google.android.gms.tasks.Tasks
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.auth.FirebaseAuth
@@ -88,13 +89,18 @@ import org.junit.rules.TestRule
 import org.junit.runners.model.Statement
 import org.maplibre.android.MapLibre
 import org.maplibre.android.WellKnownTileServer
+import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.maps.MapView
 import java.util.UUID
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
+import kotlin.math.abs
 import kotlin.concurrent.thread
 
 /** The chooser is controlled; the app, Firebase repository and Auth emulator remain real. */
@@ -424,8 +430,21 @@ class FirebaseActorSignInTest {
             val descriptions = mapAccessibilityDescriptions().joinToString("; ")
             assertTrue("Expected self marker role in: $descriptions", "self" in descriptions)
             assertTrue("Expected organiser marker role in: $descriptions", "organiser" in descriptions)
+            val initialCamera = cameraObservation()
             compose.onNodeWithTag("zoom_group_fab").performClick().assertIsSelected()
+            val groupCamera = waitForCamera(
+                41.3874 to 2.1686,
+                41.3920 to 2.1649,
+            ) { observation ->
+                observation.visiblePoints.all { it } && !observation.isApproximately(initialCamera)
+            }
             compose.onNodeWithTag("recenter_fab").performClick().assertIsSelected()
+            val selfCamera = waitForCamera(41.3874 to 2.1686) { observation ->
+                observation.visiblePoints.single() &&
+                    observation.isCenteredNear(41.3874, 2.1686) &&
+                    !observation.isApproximately(groupCamera)
+            }
+            assertTrue(selfCamera.isCenteredNear(41.3874, 2.1686))
             compose.onNodeWithTag("zoom_group_fab").assertIsNotSelected()
         } finally {
             organizer.close()
@@ -466,9 +485,14 @@ class FirebaseActorSignInTest {
                 TimeUnit.SECONDS,
             )
             assertTrue(locations.isEmpty)
+            val cameraBefore = cameraObservation()
             compose.onNodeWithTag("zoom_group_fab").assertIsNotSelected().performClick()
             waitForText("No group locations are available yet.")
             compose.onNodeWithTag("zoom_group_fab").assertIsNotSelected()
+            assertTrue(
+                "Absent group locations must preserve the map camera",
+                cameraObservation().isApproximately(cameraBefore),
+            )
         } finally {
             organizer.close()
         }
@@ -481,9 +505,14 @@ class FirebaseActorSignInTest {
             launchQrActor(IturActivityId(organizer.activityId).url)
             waitForOutcome("hail_organiser_fab")
 
+            val cameraBefore = cameraObservation()
             compose.onNodeWithTag("recenter_fab").assertIsNotSelected().performClick()
             waitForText("Your location is not available yet.")
             compose.onNodeWithTag("recenter_fab").assertIsNotSelected()
+            assertTrue(
+                "Absent self location must preserve the map camera",
+                cameraObservation().isApproximately(cameraBefore),
+            )
         } finally {
             organizer.close()
         }
@@ -784,6 +813,45 @@ class FirebaseActorSignInTest {
         node.config.getOrElse(SemanticsProperties.ContentDescription) { emptyList() }
     }
 
+    private fun waitForCamera(
+        vararg visiblePoints: Pair<Double, Double>,
+        condition: (CameraObservation) -> Boolean,
+    ): CameraObservation {
+        var latest: CameraObservation? = null
+        compose.waitUntil(15_000) {
+            latest = cameraObservation(*visiblePoints)
+            condition(requireNotNull(latest))
+        }
+        return requireNotNull(latest)
+    }
+
+    private fun cameraObservation(vararg points: Pair<Double, Double>): CameraObservation {
+        val result = AtomicReference<CameraObservation>()
+        val ready = CountDownLatch(1)
+        requireNotNull(scenario).onActivity { activity ->
+            val mapView = requireNotNull(
+                activity.window.decorView.findViewWithTag<MapView>(PERSISTENT_MAP_NATIVE_VIEW_TAG),
+            )
+            mapView.getMapAsync { map ->
+                val camera = map.cameraPosition
+                val bounds = map.projection.visibleRegion.latLngBounds
+                result.set(
+                    CameraObservation(
+                        latitude = camera.target.latitude,
+                        longitude = camera.target.longitude,
+                        zoom = camera.zoom,
+                        visiblePoints = points.map { (latitude, longitude) ->
+                            bounds.contains(LatLng(latitude, longitude))
+                        },
+                    ),
+                )
+                ready.countDown()
+            }
+        }
+        check(ready.await(5, TimeUnit.SECONDS)) { "MapLibre camera did not become observable" }
+        return requireNotNull(result.get())
+    }
+
     private fun waitForText(text: String) {
         try {
             compose.waitUntil(30_000) {
@@ -1042,6 +1110,25 @@ class ActorLocationClient : LocationClient {
 }
 
 private const val NOTIFICATION_DENIAL_TEST = "notificationPermissionDenialKeepsTheInAppBroadcast"
+private const val CAMERA_TARGET_TOLERANCE_DEGREES = 0.0008
+private const val CAMERA_STABILITY_TOLERANCE_DEGREES = 0.00001
+private const val CAMERA_ZOOM_TOLERANCE = 0.01
+
+private data class CameraObservation(
+    val latitude: Double,
+    val longitude: Double,
+    val zoom: Double,
+    val visiblePoints: List<Boolean>,
+) {
+    fun isCenteredNear(expectedLatitude: Double, expectedLongitude: Double): Boolean =
+        abs(latitude - expectedLatitude) <= CAMERA_TARGET_TOLERANCE_DEGREES &&
+            abs(longitude - expectedLongitude) <= CAMERA_TARGET_TOLERANCE_DEGREES
+
+    fun isApproximately(other: CameraObservation): Boolean =
+        abs(latitude - other.latitude) <= CAMERA_STABILITY_TOLERANCE_DEGREES &&
+            abs(longitude - other.longitude) <= CAMERA_STABILITY_TOLERANCE_DEGREES &&
+            abs(zoom - other.zoom) <= CAMERA_ZOOM_TOLERANCE
+}
 
 private fun actorPermissions(methodName: String?): Array<String> = buildList {
     add(Manifest.permission.ACCESS_FINE_LOCATION)
