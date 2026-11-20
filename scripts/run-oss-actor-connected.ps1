@@ -295,12 +295,12 @@ try {
         if ($RetainedArtifactDirectory) {
             New-Item -ItemType Directory -Path $RetainedArtifactDirectory -Force | Out-Null
             try {
-                Retain-InstalledApk 'cat.itur.app.oss.local' 'app-local-debug-installed.apk' `
+                Retain-InstalledApk 'cat.itur.app.oss.local.debug' 'app-local-debug-installed.apk' `
                     (Join-Path (Get-Location) 'app\build\outputs\apk\local\debug\app-local-debug.apk')
-                Retain-InstalledApk 'cat.itur.app.oss.local.test' 'app-local-debug-androidTest-installed.apk' `
+                Retain-InstalledApk 'cat.itur.app.oss.local.debug.test' 'app-local-debug-androidTest-installed.apk' `
                     (Join-Path (Get-Location) 'app\build\outputs\apk\androidTest\local\debug\app-local-debug-androidTest.apk')
             } finally {
-                foreach ($packageName in @('cat.itur.app.oss.local.test', 'cat.itur.app.oss.local')) {
+                foreach ($packageName in @('cat.itur.app.oss.local.debug.test', 'cat.itur.app.oss.local.debug')) {
                     Invoke-Native 'adb' @('-s', $DeviceSerial, 'uninstall', $packageName)
                     if ($script:LastNativeExitCode -ne 0) {
                         Write-Warning "Could not remove retained package $packageName from $DeviceSerial."
