@@ -29,10 +29,37 @@ $oldAvdHome = $env:ANDROID_AVD_HOME
 $oldRegistry = $env:ITUR_RESOURCE_REGISTRY
 $oldAndroidHome = $env:ANDROID_HOME
 $oldJavaHome = $env:JAVA_HOME
+$oldPath = $env:PATH
 try {
     $sdkRoot = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } elseif ($env:ANDROID_SDK_ROOT) { $env:ANDROID_SDK_ROOT } else { Join-Path $env:LOCALAPPDATA 'Android\Sdk' }
+    $nodeHome = Join-Path $workspace '.tooling\node-v24.21.0-win-x64'
+    $npm = Join-Path $nodeHome 'npm.cmd'
+    $systemImage = Join-Path $sdkRoot 'system-images\android-36\google_apis_playstore\x86_64\system.img'
+    foreach ($required in @(
+        $npm,
+        $systemImage,
+        (Join-Path $AdminPath 'package-lock.json'),
+        (Join-Path $AdminPath 'functions\package-lock.json'),
+        (Join-Path $AdminPath 'actor-fixtures\package-lock.json')
+    )) {
+        if (-not (Test-Path -LiteralPath $required -PathType Leaf)) { throw "Actor preflight input is missing: $required" }
+    }
     $env:ANDROID_HOME = $sdkRoot
     $env:JAVA_HOME = 'C:\Program Files\Eclipse Adoptium\jdk-17.0.20.101-hotspot'
+    $env:PATH = "$nodeHome;$oldPath"
+    Push-Location $AdminPath
+    try {
+        & $npm ci --ignore-scripts
+        if ($LASTEXITCODE -ne 0) { throw 'Admin fixture dependency install failed.' }
+        & $npm ci --prefix functions --ignore-scripts
+        if ($LASTEXITCODE -ne 0) { throw 'Admin Functions dependency install failed.' }
+        & $npm ci --prefix actor-fixtures --ignore-scripts
+        if ($LASTEXITCODE -ne 0) { throw 'Actor fixture dependency install failed.' }
+        & $npm --prefix functions run build
+        if ($LASTEXITCODE -ne 0) { throw 'Admin Functions fixture build failed.' }
+        & $npm --prefix actor-fixtures test
+        if ($LASTEXITCODE -ne 0) { throw 'Actor fixture unit tests failed.' }
+    } finally { Pop-Location }
     Push-Location (Split-Path $PSScriptRoot -Parent)
     try {
         & .\gradlew.bat :app:assembleLocalDebug :app:assembleLocalDebugAndroidTest `
@@ -57,6 +84,7 @@ try {
 } finally {
     if ($null -eq $oldJavaHome) { Remove-Item Env:JAVA_HOME -ErrorAction SilentlyContinue } else { $env:JAVA_HOME = $oldJavaHome }
     if ($null -eq $oldAndroidHome) { Remove-Item Env:ANDROID_HOME -ErrorAction SilentlyContinue } else { $env:ANDROID_HOME = $oldAndroidHome }
+    $env:PATH = $oldPath
     if ($null -eq $oldAvdHome) { Remove-Item Env:ANDROID_AVD_HOME -ErrorAction SilentlyContinue } else { $env:ANDROID_AVD_HOME = $oldAvdHome }
     if ($null -eq $oldRegistry) { Remove-Item Env:ITUR_RESOURCE_REGISTRY -ErrorAction SilentlyContinue } else { $env:ITUR_RESOURCE_REGISTRY = $oldRegistry }
     if (Test-Path -LiteralPath $taskAvdHome) {

@@ -158,6 +158,7 @@ dependencies {
     androidTestImplementation(libs.firebase.firestore.ktx)
     androidTestImplementation(libs.firebase.functions)
     androidTestImplementation(projects.core.dataFirebase)
+    androidTestImplementation(projects.core.location)
     kspAndroidTest(libs.hilt.compiler)
     androidTestUtil(libs.androidx.test.orchestrator)
 

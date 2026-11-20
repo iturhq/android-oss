@@ -30,7 +30,7 @@ while (-not (Test-Path (Join-Path $workspace '.tooling'))) {
     $workspace = $parent
 }
 $fixtureRevision = (& git -C $AdminPath rev-parse HEAD).Trim()
-if ($LASTEXITCODE -ne 0 -or $fixtureRevision -ne '8e0b9b2c6c17474ed85e73fd89b9f085c5c8b2f0') {
+if ($LASTEXITCODE -ne 0 -or $fixtureRevision -ne '1e98371a4daa1b2297901d640fbcc5b3342b29bb') {
     throw 'Admin fixture must be an isolated checkout at the pinned revision.'
 }
 if (& git -C $AdminPath status --porcelain --untracked-files=no) {
@@ -38,6 +38,9 @@ if (& git -C $AdminPath status --porcelain --untracked-files=no) {
 }
 if (-not (Test-Path (Join-Path $AdminPath 'functions\lib\index.js'))) {
     throw 'Build the pinned Admin Functions fixture before running the actor suite.'
+}
+if (-not (Test-Path (Join-Path $AdminPath 'actor-fixtures\node_modules\firebase-admin'))) {
+    throw 'Install the pinned actor fixture dependencies before running the actor suite.'
 }
 $node = Join-Path $workspace '.tooling\node-v24.21.0-win-x64\node.exe'
 $env:PATH = "$(Split-Path $node);$env:PATH"
@@ -47,6 +50,11 @@ $firebaseLog = [System.IO.Path]::GetTempFileName()
 $firebaseErrorLog = [System.IO.Path]::GetTempFileName()
 $firebaseConfigHome = Join-Path ([System.IO.Path]::GetTempPath()) "itur-firebase-$([Guid]::NewGuid())"
 $firebaseConfig = Join-Path $AdminPath ".firebase-etst-$([Guid]::NewGuid().ToString('N')).json"
+$fixtureLease = [Guid]::NewGuid().ToString('N')
+$firebaseDebugLogs = @('firebase-debug.log', 'firestore-debug.log') | ForEach-Object {
+    Join-Path $AdminPath $_
+}
+$preexistingFirebaseDebugLogs = @($firebaseDebugLogs | Where-Object { Test-Path -LiteralPath $_ })
 $failureLogDirectory = Join-Path (Split-Path $PSScriptRoot -Parent) 'build\reports\oss-actor'
 $firebaseProcess = $null
 
@@ -207,11 +215,13 @@ try {
     $previousFunctionsDiscoveryTimeout = $env:FUNCTIONS_DISCOVERY_TIMEOUT
     $previousFirebasePath = $env:PATH
     $previousFirebaseConfigHome = $env:XDG_CONFIG_HOME
+    $previousActorFixtureLease = $env:ETST_ACTOR_FIXTURE_LEASE
     try {
         New-Item -ItemType Directory -Path $firebaseConfigHome | Out-Null
         $env:JAVA_HOME = $firebaseJavaHome
         $env:FUNCTIONS_DISCOVERY_TIMEOUT = '60000'
         $env:XDG_CONFIG_HOME = $firebaseConfigHome
+        $env:ETST_ACTOR_FIXTURE_LEASE = $fixtureLease
         $env:PATH = "$(Join-Path $firebaseJavaHome 'bin');$(Split-Path $node);$previousFirebasePath"
         $config = Get-Content -Raw (Join-Path $AdminPath 'firebase.e2e.json') | ConvertFrom-Json
         $config.emulators.auth.port = $AuthPort
@@ -235,6 +245,7 @@ try {
         if ($null -eq $previousFirebaseJavaHome) { Remove-Item Env:JAVA_HOME -ErrorAction SilentlyContinue } else { $env:JAVA_HOME = $previousFirebaseJavaHome }
         if ($null -eq $previousFunctionsDiscoveryTimeout) { Remove-Item Env:FUNCTIONS_DISCOVERY_TIMEOUT -ErrorAction SilentlyContinue } else { $env:FUNCTIONS_DISCOVERY_TIMEOUT = $previousFunctionsDiscoveryTimeout }
         if ($null -eq $previousFirebaseConfigHome) { Remove-Item Env:XDG_CONFIG_HOME -ErrorAction SilentlyContinue } else { $env:XDG_CONFIG_HOME = $previousFirebaseConfigHome }
+        if ($null -eq $previousActorFixtureLease) { Remove-Item Env:ETST_ACTOR_FIXTURE_LEASE -ErrorAction SilentlyContinue } else { $env:ETST_ACTOR_FIXTURE_LEASE = $previousActorFixtureLease }
     }
     $AuthPort, $FirestorePort, $FunctionsPort | ForEach-Object { Wait-TcpPort $_ }
 
@@ -243,7 +254,7 @@ try {
     $env:JAVA_HOME = 'C:\Program Files\Eclipse Adoptium\jdk-17.0.20.101-hotspot'
     Push-Location (Split-Path $PSScriptRoot -Parent)
     try {
-        $gradleArguments = @(':app:connectedLocalDebugAndroidTest', '-PactorTest=true', "-PfirebaseAuthPort=$AuthPort", "-PfirebaseFirestorePort=$FirestorePort", "-PfirebaseFunctionsPort=$FunctionsPort", '--no-daemon', '--console=plain')
+        $gradleArguments = @(':app:connectedLocalDebugAndroidTest', '-PactorTest=true', "-PfirebaseAuthPort=$AuthPort", "-PfirebaseFirestorePort=$FirestorePort", "-PfirebaseFunctionsPort=$FunctionsPort", "-Pandroid.testInstrumentationRunnerArguments.fixtureLease=$fixtureLease", '--no-daemon', '--console=plain')
         if ($TestClass) {
             $gradleArguments += "-Pandroid.testInstrumentationRunnerArguments.class=$TestClass"
         }
@@ -277,6 +288,9 @@ try {
     } finally {
         try {
             Remove-Item $firebaseLog, $firebaseErrorLog, $firebaseConfigHome, $firebaseConfig -Recurse -Force -ErrorAction SilentlyContinue
+            $firebaseDebugLogs | Where-Object { $_ -notin $preexistingFirebaseDebugLogs } | ForEach-Object {
+                Remove-Item -LiteralPath $_ -Force -ErrorAction SilentlyContinue
+            }
         } finally {
             if ($firebaseLocked) { & $env:ITUR_RESOURCE_LOCK release $EmulatorResource }
             if ($androidLocked) { & $env:ITUR_RESOURCE_LOCK release $DeviceResource }

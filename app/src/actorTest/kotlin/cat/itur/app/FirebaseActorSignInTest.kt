@@ -6,6 +6,8 @@ package cat.itur.app
 
 import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
+import android.location.Location
 import android.os.Build
 import android.os.Bundle
 import android.util.Base64
@@ -26,10 +28,12 @@ import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.GetCredentialResponse
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.core.content.ContextCompat
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
+import androidx.lifecycle.ViewModelProvider
 import cat.itur.app.core.auth.repository.GoogleCredentialSource
 import cat.itur.app.core.auth.config.GoogleSignInConfig
 import cat.itur.app.core.auth.health.FirebaseAuthBackendHealthCheck
@@ -45,6 +49,7 @@ import cat.itur.app.core.data.repository.LocationRepository
 import cat.itur.app.core.data.repository.ParticipantSignalRepository
 import cat.itur.app.core.data.repository.UserRepository
 import cat.itur.app.core.data.BuildConfig as DataBuildConfig
+import cat.itur.app.core.location.LocationClient
 import cat.itur.app.di.AppConfigModule
 import cat.itur.app.feature.map.config.LocationUpdateConfig
 import cat.itur.app.feature.map.config.MapStyleConfig
@@ -55,6 +60,7 @@ import cat.itur.app.core.domain.id.url
 import cat.itur.app.core.ui.theme.IturTheme
 import cat.itur.app.feature.map.HiltTestActivity
 import cat.itur.app.feature.map.ui.MapScreen
+import cat.itur.app.feature.map.ui.MapViewModel
 import com.google.android.gms.tasks.Tasks
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.auth.FirebaseAuth
@@ -72,6 +78,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import org.junit.Assume.assumeTrue
 import org.maplibre.android.MapLibre
 import org.maplibre.android.WellKnownTileServer
 import java.util.UUID
@@ -79,8 +86,10 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import kotlin.concurrent.thread
+import kotlinx.coroutines.runBlocking
 
 /** The chooser is controlled; the app, Firebase repository and Auth emulator remain real. */
 @HiltAndroidTest
@@ -91,6 +100,7 @@ class FirebaseActorSignInTest {
     @Inject lateinit var activityRepository: ActivityRepository
     @Inject lateinit var locationRepository: LocationRepository
     @Inject lateinit var signalRepository: ParticipantSignalRepository
+    @Inject lateinit var controlledLocation: ActorLocationClient
     @Inject lateinit var healthChecks: Set<@JvmSuppressWildcards BackendHealthCheck>
     private val subject = "actor-${UUID.randomUUID()}"
     private var credentialMode = "valid"
@@ -143,6 +153,10 @@ class FirebaseActorSignInTest {
     @get:Rule(order = 1) val permissions = GrantPermissionRule.grant(*actorPermissions())
     @get:Rule(order = 2) val compose = createEmptyComposeRule()
     private var scenario: ActivityScenario<MainActivity>? = null
+    private var mapScenario: ActivityScenario<HiltTestActivity>? = null
+    private var actorViewModel: MapViewModel? = null
+    private lateinit var fixtureControlApp: FirebaseApp
+    private lateinit var fixtureFunctions: FirebaseFunctions
 
     @Before
     fun launch() {
@@ -157,16 +171,26 @@ class FirebaseActorSignInTest {
         InstrumentationRegistry.getInstrumentation().runOnMainSync {
             MapLibre.getInstance(ApplicationProvider.getApplicationContext(), "", WellKnownTileServer.MapLibre)
         }
+        fixtureControlApp = newFirebaseApp("fixture-control")
+        fixtureFunctions = FirebaseFunctions.getInstance(fixtureControlApp).also {
+            it.useEmulator(
+                DataBuildConfig.FIREBASE_EMULATOR_HOST,
+                DataBuildConfig.FIREBASE_FUNCTIONS_EMULATOR_PORT.toInt(),
+            )
+        }
         scenario = ActivityScenario.launch(MainActivity::class.java)
     }
 
     @After
     fun cleanup() {
         try {
+            runCatching { fixture("cleanup") }
+            mapScenario?.close()
             scenario?.close()
             FirebaseAuth.getInstance().currentUser?.let { Tasks.await(it.delete(), 15, TimeUnit.SECONDS) }
             FirebaseAuth.getInstance().signOut()
         } finally {
+            if (::fixtureControlApp.isInitialized) fixtureControlApp.delete()
             styleServer.close()
             styleThread.join(5_000)
         }
@@ -211,6 +235,82 @@ class FirebaseActorSignInTest {
     }
 
     @Test
+    fun unsignedActorCannotStartAnActivity() {
+        waitForReady("sign_in_fab")
+        val user = requireNotNull(FirebaseAuth.getInstance().currentUser)
+        assertTrue(user.isAnonymous)
+        assertTrue(compose.onAllNodesWithTag("start_activity_fab").fetchSemanticsNodes().isEmpty())
+        val inspection = fixture("countOrganizerActivities", "userId" to user.uid)
+        assertEquals(0, (inspection["count"] as Number).toInt())
+    }
+
+    @Test
+    fun authLossDuringCreateShowsAnErrorWithoutCreatingAnActivity() {
+        waitForReady("sign_in_fab")
+        compose.onNodeWithTag("sign_in_fab").performClick()
+        waitForReady("start_activity_fab")
+        val userId = requireNotNull(FirebaseAuth.getInstance().currentUser).uid
+        FirebaseAuth.getInstance().signOut()
+
+        compose.onNodeWithTag("start_activity_fab").performClick()
+        waitForError()
+
+        val inspection = fixture("countOrganizerActivities", "userId" to userId)
+        assertEquals(0, (inspection["count"] as Number).toInt())
+    }
+
+    @Test
+    fun invalidQrKeepsTheScannerOpenWithoutJoining() {
+        launchQrActor("not-an-itur-activity-link")
+        compose.onNodeWithTag("actor_emit_qr").assertIsDisplayed()
+        assertTrue(compose.onAllNodesWithTag("hail_organiser_fab").fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun foreignTenantQrIsRejectedBeforeJoining() {
+        val activityId = UUID.randomUUID().toString().replace("-", "").take(20)
+        launchQrActor("https://itur.cat/t/another/a/$activityId")
+        waitForText("This activity belongs to an organisation this version of Itur doesn't support")
+        assertTrue(compose.onAllNodesWithTag("hail_organiser_fab").fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun missingActivityQrShowsTheProductionNotFoundOutcome() {
+        val missing = IturActivityId(UUID.randomUUID().toString().replace("-", "").take(20))
+        launchQrActor(missing.url)
+        waitForError()
+    }
+
+    @Test
+    fun terminalActivityQrIsRejectedByTheProductionService() {
+        val organizer = createOrganizerActivity()
+        try {
+            fixture("setActivityStatus", "activityId" to organizer.activityId, "status" to "FINISHED")
+            launchQrActor(IturActivityId(organizer.activityId).url)
+            waitForError()
+            assertTrue(compose.onAllNodesWithTag("hail_organiser_fab").fetchSemanticsNodes().isEmpty())
+        } finally {
+            organizer.close()
+        }
+    }
+
+    @Test
+    fun authenticationLossMakesAnOtherwiseValidQrJoinDenied() {
+        val organizer = createOrganizerActivity()
+        try {
+            launchQrActor(IturActivityId(organizer.activityId).url) {
+                val participantId = requireNotNull(FirebaseAuth.getInstance().currentUser).uid
+                fixture("deleteUser", "userId" to participantId)
+                FirebaseAuth.getInstance().signOut()
+            }
+            waitForError()
+            assertTrue(compose.onAllNodesWithTag("hail_organiser_fab").fetchSemanticsNodes().isEmpty())
+        } finally {
+            organizer.close()
+        }
+    }
+
+    @Test
     fun organizerStartsAndFinishesAnActivityThroughTheApp() {
         waitForReady("sign_in_fab")
         compose.onNodeWithTag("sign_in_fab").performClick()
@@ -233,19 +333,141 @@ class FirebaseActorSignInTest {
     }
 
     @Test
-    fun participantJoinsByControlledQrAndLeavesThroughTheApp() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val fixtureApp = FirebaseApp.initializeApp(
-            context,
-            FirebaseOptions.Builder().setProjectId("demo-itur")
-                .setApplicationId("1:1234567890:android:organizerfixture")
-                .setApiKey("AIzaSy000000000000000000000000000000000").build(),
-            "actor-organizer-${UUID.randomUUID()}",
+    fun deniedLocationPermissionKeepsTheRealActivityWithoutStartingTheProvider() {
+        waitForReady("sign_in_fab")
+        compose.onNodeWithTag("sign_in_fab").performClick()
+        waitForReady("start_activity_fab")
+        scenario?.close()
+        scenario = null
+        val providerRequestsBeforeDeniedScreen = controlledLocation.requestCount.get()
+        mapScenario = ActivityScenario.launch(HiltTestActivity::class.java)
+        requireNotNull(mapScenario).onActivity { activity ->
+            actorViewModel = ViewModelProvider(activity)[MapViewModel::class.java]
+            activity.setContent {
+                IturTheme {
+                    MapScreen(
+                        locationPermissionCheck = { false },
+                        locationPermissionRequest = { result -> result(false) },
+                    )
+                }
+            }
+        }
+        waitForReady("start_activity_fab")
+        compose.onNodeWithTag("start_activity_fab").performClick()
+        waitForOutcome("show_qr_fab")
+        val userId = requireNotNull(FirebaseAuth.getInstance().currentUser).uid
+        val activities = Tasks.await(
+            FirebaseFirestore.getInstance().collection("activities")
+                .whereEqualTo("organizerId", userId)
+                .get(),
+            15,
+            TimeUnit.SECONDS,
         )
+        val activity = activities.documents.single()
+        fixture("tagActivity", "activityId" to activity.id)
+
+        assertEquals("ONGOING", activity.getString("status"))
+        assertEquals(providerRequestsBeforeDeniedScreen, controlledLocation.requestCount.get())
+        assertTrue(compose.onAllNodesWithTag("recenter_fab").fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun controlledLocationIsSharedThroughTheRealFirebaseRepository() {
+        grantLocationPermissions()
+        val activity = signInAndStartActivity()
+        compose.waitUntil(15_000) { controlledLocation.requestCount.get() > 0 }
+
+        controlledLocation.emit(41.3874, 2.1686)
+
+        val userId = requireNotNull(FirebaseAuth.getInstance().currentUser).uid
+        val locations = FirebaseFirestore.getInstance().collection("locations")
+        compose.waitUntil(15_000) {
+            val matches = Tasks.await(
+                locations.whereEqualTo("activityId", activity.id)
+                    .whereEqualTo("userId", userId)
+                    .get(),
+                15,
+                TimeUnit.SECONDS,
+            )
+            matches.size() == 1
+        }
+        waitFor("recenter_fab")
+    }
+
+    @Test
+    fun unavailableLocationProviderOffersActorRetry() {
+        signInAndStartActivity()
+        scenario?.close()
+        scenario = null
+        controlledLocation.requestFailure = IllegalStateException("provider disabled by actor")
+        val providerRequestsBeforeFailure = controlledLocation.requestCount.get()
+        mapScenario = ActivityScenario.launch(HiltTestActivity::class.java)
+        requireNotNull(mapScenario).onActivity { activity ->
+            actorViewModel = ViewModelProvider(activity)[MapViewModel::class.java]
+            activity.setContent { IturTheme { MapScreen() } }
+        }
+
+        compose.waitUntil(15_000) {
+            controlledLocation.requestCount.get() > providerRequestsBeforeFailure
+        }
+        waitForText("Location provider is unavailable.")
+        waitFor("map_state_recoverable_error")
+    }
+
+    @Test
+    fun absentGroupAndSelfLocationsKeepGroupTrackingUsable() {
+        val organizer = createOrganizerActivity()
+        try {
+            launchQrActor(IturActivityId(organizer.activityId).url)
+            waitForOutcome("hail_organiser_fab")
+
+            val locations = Tasks.await(
+                organizer.store.collection("locations")
+                    .whereEqualTo("activityId", organizer.activityId)
+                    .get(),
+                15,
+                TimeUnit.SECONDS,
+            )
+            assertTrue(locations.isEmpty)
+            compose.onNodeWithTag("zoom_group_fab").assertIsDisplayed()
+        } finally {
+            organizer.close()
+        }
+    }
+
+    @Test
+    fun oversizedLocationDocumentWriteFailureOffersRetry() {
+        grantLocationPermissions()
+        val organizer = createOrganizerActivity()
+        try {
+            val providerRequestsBeforeJoin = controlledLocation.requestCount.get()
+            launchQrActor(IturActivityId(organizer.activityId).url)
+            waitForOutcome("hail_organiser_fab")
+            compose.waitUntil(15_000) {
+                controlledLocation.requestCount.get() > providerRequestsBeforeJoin
+            }
+            val participantId = requireNotNull(FirebaseAuth.getInstance().currentUser).uid
+            fixture(
+                "seedLocationWriteFailure",
+                "activityId" to organizer.activityId,
+                "userId" to participantId,
+            )
+
+            controlledLocation.emit(41.3874, 2.1686)
+
+            waitForText("Location sharing is temporarily unavailable.")
+            waitFor("map_state_recoverable_error")
+        } finally {
+            organizer.close()
+        }
+    }
+
+    @Test
+    fun participantJoinsByControlledQrAndLeavesThroughTheApp() {
+        val fixtureApp = newFirebaseApp("organizer")
         val organizerAuth = FirebaseAuth.getInstance(fixtureApp).also {
             it.useEmulator(AuthBuildConfig.FIREBASE_EMULATOR_HOST, AuthBuildConfig.FIREBASE_AUTH_EMULATOR_PORT.toInt())
         }
-        var mapScenario: ActivityScenario<HiltTestActivity>? = null
         try {
             Tasks.await(
                 organizerAuth.createUserWithEmailAndPassword("organizer-${UUID.randomUUID()}@example.test", "correct-horse-battery-staple"),
@@ -260,11 +482,12 @@ class FirebaseActorSignInTest {
             }
             val result = Tasks.await(functions.getHttpsCallable("startActivity").call(emptyMap<String, Any>()), 30, TimeUnit.SECONDS)
             val activityId = requireNotNull((result.data as? Map<*, *>)?.get("activityId") as? String)
+            fixture("tagActivity", "activityId" to activityId)
             val organizerId = requireNotNull(organizerAuth.currentUser).uid
             scenario?.close()
             scenario = null
             mapScenario = ActivityScenario.launch(HiltTestActivity::class.java)
-            mapScenario.onActivity { activity ->
+            requireNotNull(mapScenario).onActivity { activity ->
                 activity.setContent {
                     IturTheme {
                         MapScreen(qrScanSheet = { _, onScan ->
@@ -297,30 +520,233 @@ class FirebaseActorSignInTest {
             assertEquals(organizerId, requireNotNull(organizerAuth.currentUser).uid)
         } finally {
             mapScenario?.close()
+            mapScenario = null
             organizerAuth.currentUser?.let { Tasks.await(it.delete(), 15, TimeUnit.SECONDS) }
             fixtureApp.delete()
+        }
+    }
+
+    @Test
+    fun participantWritesAndClearsSafetyThroughTheProductionService() {
+        val organizer = createOrganizerActivity()
+        try {
+            launchQrActor(IturActivityId(organizer.activityId).url)
+            waitForOutcome("hail_organiser_fab")
+            val participantId = requireNotNull(FirebaseAuth.getInstance().currentUser).uid
+            val signal = organizer.store.collection("activities").document(organizer.activityId)
+                .collection("participantSignals").document(participantId)
+
+            compose.onNodeWithTag("hail_organiser_fab").performClick()
+            compose.waitUntil(15_000) {
+                Tasks.await(signal.get(), 15, TimeUnit.SECONDS).getString("signal") == "NEEDS_HELP"
+            }
+
+            waitFor("safety_ok_fab")
+            compose.onNodeWithTag("safety_ok_fab").performClick()
+            compose.waitUntil(15_000) {
+                val cleared = Tasks.await(signal.get(), 15, TimeUnit.SECONDS)
+                cleared.exists() && cleared.getString("signal") == null
+            }
+        } finally {
+            organizer.close()
+        }
+    }
+
+    @Test
+    fun organizerRoleCannotPublishAParticipantSafetySignal() {
+        signInAndStartActivity()
+
+        assertTrue(compose.onAllNodesWithTag("hail_organiser_fab").fetchSemanticsNodes().isEmpty())
+        assertTrue(compose.onAllNodesWithTag("safety_delayed_fab").fetchSemanticsNodes().isEmpty())
+        assertTrue(compose.onAllNodesWithTag("safety_ok_fab").fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun terminalActivityRejectsParticipantSafetyWrite() {
+        val organizer = createOrganizerActivity()
+        try {
+            launchQrActor(IturActivityId(organizer.activityId).url)
+            waitForOutcome("hail_organiser_fab")
+            fixture("setActivityStatus", "activityId" to organizer.activityId, "status" to "FINISHED")
+
+            compose.onNodeWithTag("hail_organiser_fab").performClick()
+
+            waitForText("Your safety status could not be updated. Please try again.")
+        } finally {
+            organizer.close()
+        }
+    }
+
+    @Test
+    fun departedMemberCannotPublishASafetySignal() {
+        val organizer = createOrganizerActivity()
+        try {
+            launchQrActor(IturActivityId(organizer.activityId).url)
+            waitForOutcome("hail_organiser_fab")
+            val participantId = requireNotNull(FirebaseAuth.getInstance().currentUser).uid
+            fixture(
+                "removeParticipant",
+                "activityId" to organizer.activityId,
+                "userId" to participantId,
+            )
+
+            compose.onNodeWithTag("hail_organiser_fab").performClick()
+
+            waitForText("Your safety status could not be updated. Please try again.")
+        } finally {
+            organizer.close()
+        }
+    }
+
+    @Test
+    fun participantLeaveFailureRemainsRetryable() {
+        val organizer = createOrganizerActivity()
+        try {
+            launchQrActor(IturActivityId(organizer.activityId).url)
+            waitForOutcome("hail_organiser_fab")
+            fixture("deleteActivity", "activityId" to organizer.activityId)
+
+            compose.onNodeWithTag("stop_activity_fab").performClick()
+
+            waitForText("Failed to leave activity ${organizer.activityId}")
+            waitFor("map_state_recoverable_error")
+        } finally {
+            organizer.close()
+        }
+    }
+
+    @Test
+    fun organizerFinishFailureRemainsRetryable() {
+        val activity = signInAndStartActivity()
+        fixture("deleteActivity", "activityId" to activity.id)
+
+        compose.onNodeWithTag("stop_activity_fab").performClick()
+        compose.onNodeWithTag("confirm_stop_activity").performClick()
+
+        waitForText("Failed to leave activity ${activity.id}")
+        waitFor("map_state_recoverable_error")
+    }
+
+    @Test
+    fun operatorBroadcastAppearsThroughTheProductionService() {
+        val organizer = createOrganizerActivity()
+        val message = "Return to checkpoint ${UUID.randomUUID()}"
+        try {
+            launchQrActor(IturActivityId(organizer.activityId).url)
+            waitForOutcome("hail_organiser_fab")
+
+            sendOperatorBroadcast(organizer.activityId, message)
+            runBlocking { requireNotNull(actorViewModel).pollBroadcastsOnce() }
+
+            waitForText("Alert: $message")
+        } finally {
+            organizer.close()
+        }
+    }
+
+    @Test
+    fun notificationPermissionDenialKeepsTheInAppBroadcast() {
+        assumeTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+        val organizer = createOrganizerActivity()
+        val message = "Permission fallback ${UUID.randomUUID()}"
+        try {
+            assertEquals(
+                PackageManager.PERMISSION_DENIED,
+                ContextCompat.checkSelfPermission(
+                    InstrumentationRegistry.getInstrumentation().targetContext,
+                    Manifest.permission.POST_NOTIFICATIONS,
+                ),
+            )
+            launchQrActor(IturActivityId(organizer.activityId).url)
+            waitForOutcome("hail_organiser_fab")
+
+            sendOperatorBroadcast(organizer.activityId, message)
+            runBlocking { requireNotNull(actorViewModel).pollBroadcastsOnce() }
+
+            waitForText("Alert: $message")
+        } finally {
+            organizer.close()
+        }
+    }
+
+    @Test
+    fun broadcastReadRetriesAfterTheRealFirestoreTransportRecovers() {
+        val organizer = createOrganizerActivity()
+        val message = "Retry broadcast ${UUID.randomUUID()}"
+        val firestore = FirebaseFirestore.getInstance()
+        try {
+            launchQrActor(IturActivityId(organizer.activityId).url)
+            waitForOutcome("hail_organiser_fab")
+            Tasks.await(firestore.disableNetwork(), 15, TimeUnit.SECONDS)
+            sendOperatorBroadcast(organizer.activityId, message)
+            runBlocking { requireNotNull(actorViewModel).pollBroadcastsOnce() }
+            assertTrue(compose.onAllNodesWithText("Alert: $message").fetchSemanticsNodes().isEmpty())
+
+            Tasks.await(firestore.enableNetwork(), 15, TimeUnit.SECONDS)
+            runBlocking { requireNotNull(actorViewModel).pollBroadcastsOnce() }
+
+            waitForText("Alert: $message")
+        } finally {
+            runCatching { Tasks.await(firestore.enableNetwork(), 15, TimeUnit.SECONDS) }
+            organizer.close()
+        }
+    }
+
+    @Test
+    fun leavingCancelsPendingBroadcastDelivery() {
+        val organizer = createOrganizerActivity()
+        val message = "Must not arrive ${UUID.randomUUID()}"
+        val firestore = FirebaseFirestore.getInstance()
+        try {
+            launchQrActor(IturActivityId(organizer.activityId).url)
+            waitForOutcome("hail_organiser_fab")
+            Tasks.await(firestore.disableNetwork(), 15, TimeUnit.SECONDS)
+            sendOperatorBroadcast(organizer.activityId, message)
+
+            compose.onNodeWithTag("stop_activity_fab").performClick()
+            waitFor("join_activity_fab")
+            Tasks.await(firestore.enableNetwork(), 15, TimeUnit.SECONDS)
+            runBlocking { requireNotNull(actorViewModel).pollBroadcastsOnce() }
+
+            assertTrue(compose.onAllNodesWithText(message).fetchSemanticsNodes().isEmpty())
+        } finally {
+            runCatching { Tasks.await(firestore.enableNetwork(), 15, TimeUnit.SECONDS) }
+            organizer.close()
         }
     }
 
     private fun waitFor(tag: String) {
         try {
             compose.waitUntil(30_000) {
-                compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
+                hasTag(tag)
             }
         } catch (failure: androidx.compose.ui.test.ComposeTimeoutException) {
-            compose.onRoot(useUnmergedTree = true).printToLog("ActorE2E-$tag")
+            runCatching { compose.onRoot(useUnmergedTree = true).printToLog("ActorE2E-$tag") }
             throw failure
         }
     }
 
+    private fun waitForText(text: String) {
+        try {
+            compose.waitUntil(30_000) {
+                hasText(text)
+            }
+        } catch (failure: androidx.compose.ui.test.ComposeTimeoutException) {
+            runCatching { compose.onRoot(useUnmergedTree = true).printToLog("ActorE2E-text") }
+            throw failure
+        }
+    }
+
+    private fun waitForError() = compose.waitUntil(30_000) {
+        hasTag("map_state_error") || hasTag("map_state_recoverable_error")
+    }
+
     private fun waitForOutcome(tag: String) {
         compose.waitUntil(30_000) {
-            compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() ||
-                compose.onAllNodesWithTag("map_state_error").fetchSemanticsNodes().isNotEmpty() ||
-                compose.onAllNodesWithTag("map_state_recoverable_error").fetchSemanticsNodes().isNotEmpty()
+            hasTag(tag) || hasTag("map_state_error") || hasTag("map_state_recoverable_error")
         }
-        if (compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isEmpty()) {
-            compose.onRoot(useUnmergedTree = true).printToLog("ActorE2E-$tag-outcome")
+        if (!hasTag(tag)) {
+            runCatching { compose.onRoot(useUnmergedTree = true).printToLog("ActorE2E-$tag-outcome") }
             throw AssertionError("Actor flow entered an error state before showing $tag")
         }
     }
@@ -328,20 +754,212 @@ class FirebaseActorSignInTest {
     private fun waitForReady(tag: String) = compose.waitUntil(30_000) {
         health.checkGeneration.value > 0 &&
             health.services.value.all { it.status == BackendHealthStatus.WORKING } &&
-            compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() &&
-            compose.onAllNodesWithText("Service unavailable").fetchSemanticsNodes().isEmpty()
+            hasTag(tag) &&
+            !hasText("Service unavailable")
     }
+
+    private fun hasTag(tag: String): Boolean = runCatching {
+        compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
+    }.getOrDefault(false)
+
+    private fun hasText(text: String): Boolean = runCatching {
+        compose.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
+    }.getOrDefault(false)
 
     private fun encode(value: String): String = Base64.encodeToString(
         value.toByteArray(Charsets.UTF_8), Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP,
     )
+
+    private fun fixture(operation: String, vararg values: Pair<String, Any?>): Map<*, *> {
+        val lease = InstrumentationRegistry.getArguments().getString("fixtureLease")
+            ?: error("fixtureLease instrumentation argument is required")
+        val request = mutableMapOf<String, Any?>("lease" to lease, "operation" to operation)
+        request.putAll(values)
+        val response = Tasks.await(
+            fixtureFunctions.getHttpsCallable("actorFixture").call(request),
+            30,
+            TimeUnit.SECONDS,
+        )
+        return response.data as? Map<*, *> ?: emptyMap<String, Any?>()
+    }
+
+    private fun newFirebaseApp(role: String): FirebaseApp = FirebaseApp.initializeApp(
+        ApplicationProvider.getApplicationContext(),
+        FirebaseOptions.Builder().setProjectId("demo-itur")
+            .setApplicationId("1:1234567890:android:${role}${UUID.randomUUID()}")
+            .setApiKey("AIzaSy000000000000000000000000000000000").build(),
+        "actor-$role-${UUID.randomUUID()}",
+    )
+
+    private fun createOrganizerActivity(): OrganizerFixture {
+        val app = newFirebaseApp("organizer")
+        val auth = FirebaseAuth.getInstance(app).also {
+            it.useEmulator(
+                AuthBuildConfig.FIREBASE_EMULATOR_HOST,
+                AuthBuildConfig.FIREBASE_AUTH_EMULATOR_PORT.toInt(),
+            )
+        }
+        Tasks.await(
+            auth.createUserWithEmailAndPassword(
+                "organizer-${UUID.randomUUID()}@example.test",
+                "correct-horse-battery-staple",
+            ),
+            15,
+            TimeUnit.SECONDS,
+        )
+        val functions = FirebaseFunctions.getInstance(app).also {
+            it.useEmulator(
+                DataBuildConfig.FIREBASE_EMULATOR_HOST,
+                DataBuildConfig.FIREBASE_FUNCTIONS_EMULATOR_PORT.toInt(),
+            )
+        }
+        val result = Tasks.await(
+            functions.getHttpsCallable("startActivity").call(emptyMap<String, Any>()),
+            30,
+            TimeUnit.SECONDS,
+        )
+        val activityId = requireNotNull((result.data as? Map<*, *>)?.get("activityId") as? String)
+        fixture("tagActivity", "activityId" to activityId)
+        val store = FirebaseFirestore.getInstance(app).also {
+            it.useEmulator(
+                DataBuildConfig.FIREBASE_EMULATOR_HOST,
+                DataBuildConfig.FIREBASE_FIRESTORE_EMULATOR_PORT.toInt(),
+            )
+        }
+        return OrganizerFixture(app, auth, functions, store, activityId)
+    }
+
+    private fun signInAndStartActivity(): com.google.firebase.firestore.DocumentSnapshot {
+        waitForReady("sign_in_fab")
+        compose.onNodeWithTag("sign_in_fab").performClick()
+        waitForReady("start_activity_fab")
+        compose.onNodeWithTag("start_activity_fab").performClick()
+        waitForOutcome("show_qr_fab")
+        val userId = requireNotNull(FirebaseAuth.getInstance().currentUser).uid
+        val activities = Tasks.await(
+            FirebaseFirestore.getInstance().collection("activities")
+                .whereEqualTo("organizerId", userId)
+                .get(),
+            15,
+            TimeUnit.SECONDS,
+        )
+        assertEquals(1, activities.size())
+        val activity = activities.documents.single()
+        fixture("tagActivity", "activityId" to activity.id)
+        return activity
+    }
+
+    private fun grantLocationPermissions() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val packageName = instrumentation.targetContext.packageName
+        instrumentation.uiAutomation.grantRuntimePermission(packageName, Manifest.permission.ACCESS_COARSE_LOCATION)
+        instrumentation.uiAutomation.grantRuntimePermission(packageName, Manifest.permission.ACCESS_FINE_LOCATION)
+    }
+
+    private fun sendOperatorBroadcast(activityId: String, message: String) {
+        val app = newFirebaseApp("operator")
+        val auth = FirebaseAuth.getInstance(app).also {
+            it.useEmulator(
+                AuthBuildConfig.FIREBASE_EMULATOR_HOST,
+                AuthBuildConfig.FIREBASE_AUTH_EMULATOR_PORT.toInt(),
+            )
+        }
+        try {
+            Tasks.await(
+                auth.createUserWithEmailAndPassword(
+                    "operator-${UUID.randomUUID()}@example.test",
+                    "correct-horse-battery-staple",
+                ),
+                15,
+                TimeUnit.SECONDS,
+            )
+            val user = requireNotNull(auth.currentUser)
+            fixture("setAdminClaim", "userId" to user.uid)
+            Tasks.await(user.getIdToken(true), 15, TimeUnit.SECONDS)
+            val functions = FirebaseFunctions.getInstance(app).also {
+                it.useEmulator(
+                    DataBuildConfig.FIREBASE_EMULATOR_HOST,
+                    DataBuildConfig.FIREBASE_FUNCTIONS_EMULATOR_PORT.toInt(),
+                )
+            }
+            Tasks.await(
+                functions.getHttpsCallable("sendBroadcast").call(
+                    mapOf("activityId" to activityId, "message" to message),
+                ),
+                30,
+                TimeUnit.SECONDS,
+            )
+        } finally {
+            auth.currentUser?.let { runCatching { Tasks.await(it.delete(), 15, TimeUnit.SECONDS) } }
+            app.delete()
+        }
+    }
+
+    private fun launchQrActor(code: String, beforeScan: () -> Unit = {}) {
+        scenario?.close()
+        scenario = null
+        mapScenario = ActivityScenario.launch(HiltTestActivity::class.java)
+        requireNotNull(mapScenario).onActivity { activity ->
+            actorViewModel = ViewModelProvider(activity)[MapViewModel::class.java]
+            activity.setContent {
+                IturTheme {
+                    MapScreen(qrScanSheet = { _, onScan ->
+                        Button(
+                            onClick = { onScan(code) },
+                            modifier = Modifier.testTag("actor_emit_qr"),
+                        ) {
+                            Text("Scan fixture QR")
+                        }
+                    })
+                }
+            }
+        }
+        waitForReady("join_activity_fab")
+        compose.onNodeWithTag("join_activity_fab").performClick()
+        waitFor("actor_emit_qr")
+        beforeScan()
+        compose.onNodeWithTag("actor_emit_qr").performClick()
+    }
+}
+
+private data class OrganizerFixture(
+    val app: FirebaseApp,
+    val auth: FirebaseAuth,
+    val functions: FirebaseFunctions,
+    val store: FirebaseFirestore,
+    val activityId: String,
+) {
+    fun close() {
+        auth.currentUser?.let { runCatching { Tasks.await(it.delete(), 15, TimeUnit.SECONDS) } }
+        app.delete()
+    }
+}
+
+class ActorLocationClient : LocationClient {
+    private var callback: ((Location) -> Unit)? = null
+    var requestFailure: Throwable? = null
+    val requestCount = AtomicInteger()
+
+    override fun requestUpdates(intervalMillis: Long, onLocation: (Location) -> Unit) {
+        requestCount.incrementAndGet()
+        requestFailure?.let { throw it }
+        callback = onLocation
+    }
+
+    override fun removeUpdates(onLocation: (Location) -> Unit) {
+        if (callback === onLocation) callback = null
+    }
+
+    fun emit(latitude: Double, longitude: Double) {
+        callback?.invoke(Location("actor").also {
+            it.latitude = latitude
+            it.longitude = longitude
+        })
+    }
 }
 
 private fun actorPermissions(): Array<String> = buildList {
     add(Manifest.permission.ACCESS_FINE_LOCATION)
     add(Manifest.permission.ACCESS_COARSE_LOCATION)
     add(Manifest.permission.CAMERA)
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        add(Manifest.permission.POST_NOTIFICATIONS)
-    }
 }.toTypedArray()
