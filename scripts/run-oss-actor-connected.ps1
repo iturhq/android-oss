@@ -4,7 +4,15 @@ param(
     [string]$ExpectedApiLevel = '29',
     [string]$EmulatorResource = 'android-connected-prod-emulators',
     [string]$AdminPath = (Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'admin-web'),
-    [string]$TestClass = ''
+    [string]$TestClass = '',
+    [int]$AuthPort = 42005,
+    [int]$FirestorePort = 42006,
+    [int]$FunctionsPort = 42007,
+    [int]$HubPort = 42008,
+    [int]$LoggingPort = 42009,
+    [int]$WebsocketPort = 42010,
+    [int]$EventarcPort = 42011,
+    [int]$TasksPort = 42012
 )
 
 $ErrorActionPreference = 'Stop'
@@ -38,6 +46,7 @@ $firebaseJavaHome = Join-Path $workspace '.tooling\jdk21\jdk-21.0.12.1+1'
 $firebaseLog = [System.IO.Path]::GetTempFileName()
 $firebaseErrorLog = [System.IO.Path]::GetTempFileName()
 $firebaseConfigHome = Join-Path ([System.IO.Path]::GetTempPath()) "itur-firebase-$([Guid]::NewGuid())"
+$firebaseConfig = Join-Path $AdminPath ".firebase-etst-$([Guid]::NewGuid().ToString('N')).json"
 $failureLogDirectory = Join-Path (Split-Path $PSScriptRoot -Parent) 'build\reports\oss-actor'
 $firebaseProcess = $null
 
@@ -141,7 +150,7 @@ function Assert-PortsFree([int[]]$Ports, [int]$TimeoutSeconds = 300) {
     } while ($true)
 }
 
-function Wait-CallableReady([int]$TimeoutSeconds = 120) {
+function Wait-CallableReady([int]$Port, [int]$TimeoutSeconds = 120) {
     Add-Type -AssemblyName System.Net.Http -ErrorAction Stop
     $client = [System.Net.Http.HttpClient]::new()
     $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
@@ -150,7 +159,7 @@ function Wait-CallableReady([int]$TimeoutSeconds = 120) {
             $content = [System.Net.Http.StringContent]::new('{"data":{}}', [System.Text.Encoding]::UTF8, 'application/json')
             try {
                 $response = $client.PostAsync(
-                    'http://127.0.0.1:42007/demo-itur/us-central1/getMyEntitlement',
+                    "http://127.0.0.1:$Port/demo-itur/us-central1/getMyEntitlement",
                     $content
                 ).GetAwaiter().GetResult()
                 try {
@@ -182,7 +191,8 @@ try {
     # The Firebase suite also starts Eventarc and Cloud Tasks for Firestore
     # triggers. Reserve every configured port before launch so a concurrent
     # suite cannot make either auxiliary emulator silently choose another port.
-    Assert-PortsFree @(42005, 42006, 42007, 42008, 42009, 42010, 42011, 42012)
+    $suitePorts = @($AuthPort, $FirestorePort, $FunctionsPort, $HubPort, $LoggingPort, $WebsocketPort, $EventarcPort, $TasksPort)
+    Assert-PortsFree $suitePorts
 
     Invoke-Native 'adb' @('-s', $DeviceSerial, 'wait-for-device')
     if ($script:LastNativeExitCode -ne 0) { throw "Android device $DeviceSerial is unavailable." }
@@ -203,11 +213,21 @@ try {
         $env:FUNCTIONS_DISCOVERY_TIMEOUT = '60000'
         $env:XDG_CONFIG_HOME = $firebaseConfigHome
         $env:PATH = "$(Join-Path $firebaseJavaHome 'bin');$(Split-Path $node);$previousFirebasePath"
+        $config = Get-Content -Raw (Join-Path $AdminPath 'firebase.e2e.json') | ConvertFrom-Json
+        $config.emulators.auth.port = $AuthPort
+        $config.emulators.firestore.port = $FirestorePort
+        $config.emulators.firestore.websocketPort = $WebsocketPort
+        $config.emulators.functions.port = $FunctionsPort
+        $config.emulators.hub.port = $HubPort
+        $config.emulators.logging.port = $LoggingPort
+        $config.emulators.eventarc.port = $EventarcPort
+        $config.emulators.tasks.port = $TasksPort
+        $config | ConvertTo-Json -Depth 50 | Set-Content -Encoding utf8 $firebaseConfig
         $guardian = Join-Path $PSScriptRoot 'firebase-job-guardian.ps1'
         $firebaseProcess = Start-Process 'powershell.exe' -ArgumentList @(
             '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $guardian + '"'),
             '-Node', ('"' + $node + '"'), '-Firebase', ('"' + $firebase + '"'),
-            '-Config', ('"' + (Join-Path $AdminPath 'firebase.e2e.json') + '"')
+            '-Config', ('"' + $firebaseConfig + '"')
         ) -WorkingDirectory $AdminPath -RedirectStandardOutput $firebaseLog `
             -RedirectStandardError $firebaseErrorLog -WindowStyle Hidden -PassThru
     } finally {
@@ -216,14 +236,14 @@ try {
         if ($null -eq $previousFunctionsDiscoveryTimeout) { Remove-Item Env:FUNCTIONS_DISCOVERY_TIMEOUT -ErrorAction SilentlyContinue } else { $env:FUNCTIONS_DISCOVERY_TIMEOUT = $previousFunctionsDiscoveryTimeout }
         if ($null -eq $previousFirebaseConfigHome) { Remove-Item Env:XDG_CONFIG_HOME -ErrorAction SilentlyContinue } else { $env:XDG_CONFIG_HOME = $previousFirebaseConfigHome }
     }
-    42005, 42006, 42007 | ForEach-Object { Wait-TcpPort $_ }
+    $AuthPort, $FirestorePort, $FunctionsPort | ForEach-Object { Wait-TcpPort $_ }
 
-    Wait-CallableReady
+    Wait-CallableReady $FunctionsPort
     $env:ANDROID_SERIAL = $DeviceSerial
     $env:JAVA_HOME = 'C:\Program Files\Eclipse Adoptium\jdk-17.0.20.101-hotspot'
     Push-Location (Split-Path $PSScriptRoot -Parent)
     try {
-        $gradleArguments = @(':app:connectedLocalDebugAndroidTest', '-PactorTest=true', '-PfirebaseAuthPort=42005', '-PfirebaseFirestorePort=42006', '-PfirebaseFunctionsPort=42007', '--no-daemon', '--console=plain')
+        $gradleArguments = @(':app:connectedLocalDebugAndroidTest', '-PactorTest=true', "-PfirebaseAuthPort=$AuthPort", "-PfirebaseFirestorePort=$FirestorePort", "-PfirebaseFunctionsPort=$FunctionsPort", '--no-daemon', '--console=plain')
         if ($TestClass) {
             $gradleArguments += "-Pandroid.testInstrumentationRunnerArguments.class=$TestClass"
         }
@@ -241,7 +261,6 @@ try {
             Stop-RunnerProcess $firebaseProcess.Id
         }
         if ($suiteStarted) {
-            $suitePorts = @(42005, 42006, 42007, 42008, 42009, 42010, 42011, 42012)
             $remainingListeners = @($suitePorts | ForEach-Object { Get-PortListeners $_ })
             if ($remainingListeners) {
                 throw "Firebase emulator cleanup left listener process(es): $($remainingListeners -join ', ')."
@@ -257,7 +276,7 @@ try {
         }
     } finally {
         try {
-            Remove-Item $firebaseLog, $firebaseErrorLog, $firebaseConfigHome -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Item $firebaseLog, $firebaseErrorLog, $firebaseConfigHome, $firebaseConfig -Recurse -Force -ErrorAction SilentlyContinue
         } finally {
             if ($firebaseLocked) { & $env:ITUR_RESOURCE_LOCK release $EmulatorResource }
             if ($androidLocked) { & $env:ITUR_RESOURCE_LOCK release $DeviceResource }

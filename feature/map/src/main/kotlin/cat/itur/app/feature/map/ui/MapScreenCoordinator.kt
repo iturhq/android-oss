@@ -5,6 +5,7 @@
 
 package cat.itur.app.feature.map.ui
 
+import android.app.Activity
 import android.content.Context
 import android.location.Location
 import androidx.compose.material3.SnackbarHostState
@@ -55,6 +56,8 @@ internal data class MapPresentation(
     val signInPresentation: SignInFailurePresentation?,
     val participantSignalState: ParticipantSignalUiState,
     val participantSignalMessage: String?,
+    val failingServiceNames: List<String>,
+    val backendRetryCountdown: Int?,
     val authenticationActionsEnabled: Boolean,
     val activityActionsEnabled: Boolean,
 )
@@ -141,6 +144,14 @@ internal fun MapScreenCoordinator(
     CompositionLocalProvider(LocalHelpAnchorRegistry provides helpAnchorRegistry) {
         MapScaffold(viewModel, environment, presentation, interaction, snackbarHostState)
         MapTransientSurfaces(viewModel, environment, presentation, interaction, qrCustomization)
+        if (presentation.failingServiceNames.isNotEmpty()) {
+            BackendUnavailableDialog(
+                failingServiceNames = presentation.failingServiceNames,
+                countdown = presentation.backendRetryCountdown,
+                onRetryNow = viewModel::retryNow,
+                onExit = { (environment.context as? Activity)?.finishAffinity() },
+            )
+        }
     }
 }
 
@@ -193,6 +204,8 @@ private fun CollectMapPresentation(viewModel: MapViewModel): MapPresentation {
         signInPresentation = signInPresentation,
         participantSignalState = participantSignalState,
         participantSignalMessage = participantSignalMessage,
+        failingServiceNames = backendAvailability.failingServices.map { it.displayName },
+        backendRetryCountdown = backendAvailability.retryCountdown,
         authenticationActionsEnabled = BackendServiceIds.FIREBASE_AUTH !in failingServices,
         activityActionsEnabled = BackendServiceIds.FIREBASE_FIRESTORE !in failingServices,
     )

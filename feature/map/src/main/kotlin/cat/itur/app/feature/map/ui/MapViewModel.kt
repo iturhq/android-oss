@@ -527,10 +527,13 @@ constructor(
     }
 
     private fun canBeginIdleTransition(): Boolean = !initialRestorePending &&
-        _currentUser.value != null && _ongoingActivityId.value == null && _uiState.value is MapUiState.Idle
+        _currentUser.value != null &&
+        _ongoingActivityId.value == null &&
+        (_uiState.value is MapUiState.Idle || _uiState.value is MapUiState.Error)
 
     private fun canBeginActivityTransition(): Boolean = !initialRestorePending &&
-        _currentUser.value != null && _uiState.value is MapUiState.Idle
+        _currentUser.value != null &&
+        (_uiState.value is MapUiState.Idle || _uiState.value is MapUiState.Error)
 
     private suspend fun confirmNoActiveReservation(): Boolean {
         val user = requireNotNull(_currentUser.value)

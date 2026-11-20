@@ -174,7 +174,10 @@ fun BackendUnavailableDialog(
 ) {
     BasicAlertDialog(onDismissRequest = {}) {
         Surface(
-            modifier = Modifier.wrapContentWidth().wrapContentHeight(),
+            modifier = Modifier
+                .wrapContentWidth()
+                .wrapContentHeight()
+                .testTag("backend_unavailable_dialog"),
             shape = MaterialTheme.shapes.large,
             tonalElevation = AlertDialogDefaults.TonalElevation,
         ) {
@@ -203,7 +206,10 @@ fun BackendUnavailableDialog(
                     TextButton(onClick = onExit) {
                         Text(stringResource(R.string.feature_map_exit))
                     }
-                    TextButton(onClick = onRetryNow) {
+                    TextButton(
+                        onClick = onRetryNow,
+                        modifier = Modifier.testTag("retry_backend_now"),
+                    ) {
                         Text(stringResource(R.string.feature_map_retry_now))
                     }
                 }

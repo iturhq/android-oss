@@ -2249,6 +2249,30 @@ class MapViewModelTest {
     }
 
     @Test
+    fun `GIVEN a displayed creation error WHEN starting again THEN the visible control retries`() = runTest {
+        val activityRepo = mockk<ActivityRepository>()
+        coEvery { activityRepo.getActivities(any()) } returns DataResult.Success(emptyList())
+        coEvery { activityRepo.getActiveActivityId(any()) } returns DataResult.Success(null)
+        coEvery { activityRepo.createActivity(TestFixtures.ORGANIZER_ID) } returns
+            DataResult.Error("temporary failure") andThen
+            DataResult.Success(TestFixtures.ongoingActivity)
+
+        val vm = viewModel(
+            activityRepo = activityRepo,
+            locationRepo = emptyLocations(TestFixtures.ONGOING_ACTIVITY_ID),
+        )
+        vm.startActivity(context)
+        runCurrent()
+        assertIs<MapUiState.Error>(vm.uiState.value)
+
+        vm.startActivity(context)
+        runCurrent()
+
+        assertOngoing(vm)
+        coVerify(exactly = 2) { activityRepo.createActivity(TestFixtures.ORGANIZER_ID) }
+    }
+
+    @Test
     fun `GIVEN activity creation returns not found WHEN starting THEN the missing activity is shown`() = runTest {
         val activityRepo = mockk<ActivityRepository>()
         coEvery { activityRepo.getActivities(any()) } returns DataResult.Success(emptyList())

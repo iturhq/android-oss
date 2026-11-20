@@ -6,6 +6,8 @@ package cat.itur.app
 
 import android.Manifest
 import android.content.Context
+import android.os.Build
+import android.os.Bundle
 import android.util.Base64
 import androidx.activity.compose.setContent
 import androidx.compose.material3.Button
@@ -17,7 +19,9 @@ import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.printToLog
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.GetCredentialResponse
@@ -30,7 +34,9 @@ import cat.itur.app.core.auth.repository.GoogleCredentialSource
 import cat.itur.app.core.auth.config.GoogleSignInConfig
 import cat.itur.app.core.auth.health.FirebaseAuthBackendHealthCheck
 import cat.itur.app.core.auth.repository.FirebaseUserRepository
+import cat.itur.app.core.auth.BuildConfig as AuthBuildConfig
 import cat.itur.app.core.data.health.BackendHealthCheck
+import cat.itur.app.core.data.health.BackendHealthStatus
 import cat.itur.app.core.data.health.FirestoreBackendHealthCheck
 import cat.itur.app.core.data.repository.ActivityRepository
 import cat.itur.app.core.data.repository.FirebaseActivityRepository
@@ -38,6 +44,7 @@ import cat.itur.app.core.data.repository.FirebaseLocationRepository
 import cat.itur.app.core.data.repository.LocationRepository
 import cat.itur.app.core.data.repository.ParticipantSignalRepository
 import cat.itur.app.core.data.repository.UserRepository
+import cat.itur.app.core.data.BuildConfig as DataBuildConfig
 import cat.itur.app.di.AppConfigModule
 import cat.itur.app.feature.map.config.LocationUpdateConfig
 import cat.itur.app.feature.map.config.MapStyleConfig
@@ -116,24 +123,24 @@ class FirebaseActorSignInTest {
         override suspend fun getCredential(context: Context, request: GetCredentialRequest): GetCredentialResponse {
             chooserReturned.set(true)
             if (credentialMode == "cancel") throw GetCredentialCancellationException("cancelled by actor")
+            if (credentialMode == "invalid") {
+                return GetCredentialResponse(
+                    CustomCredential(GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL, Bundle()),
+                )
+            }
             val now = System.currentTimeMillis() / 1000
             val header = encode("""{"alg":"none","typ":"JWT"}""")
             val payload = encode("""{"iss":"https://accounts.google.com","aud":"actor-test","sub":"$subject","email":"$subject@example.test","email_verified":true,"iat":$now,"exp":${now + 3600}}""")
             val credential = GoogleIdTokenCredential.Builder()
                 .setId("$subject@example.test")
-                .setIdToken(if (credentialMode == "invalid") "invalid-token" else "$header.$payload.")
+                .setIdToken("$header.$payload.")
                 .build()
             return GetCredentialResponse(CustomCredential(credential.type, credential.data))
         }
     }
 
     @get:Rule(order = 0) val hilt = HiltAndroidRule(this)
-    @get:Rule(order = 1) val permissions = GrantPermissionRule.grant(
-        Manifest.permission.ACCESS_FINE_LOCATION,
-        Manifest.permission.ACCESS_COARSE_LOCATION,
-        Manifest.permission.CAMERA,
-        Manifest.permission.POST_NOTIFICATIONS,
-    )
+    @get:Rule(order = 1) val permissions = GrantPermissionRule.grant(*actorPermissions())
     @get:Rule(order = 2) val compose = createEmptyComposeRule()
     private var scenario: ActivityScenario<MainActivity>? = null
 
@@ -167,7 +174,7 @@ class FirebaseActorSignInTest {
 
     @Test
     fun signInUsesFirebaseAuthAndShowsOrganizerActions() {
-        waitFor("sign_in_fab")
+        waitForReady("sign_in_fab")
         compose.onNodeWithTag("sign_in_fab").performClick()
         waitFor("start_activity_fab")
         compose.onNodeWithTag("start_activity_fab").assertIsDisplayed()
@@ -177,7 +184,7 @@ class FirebaseActorSignInTest {
     @Test
     fun chooserCancellationKeepsTheActorSignedOut() {
         credentialMode = "cancel"
-        waitFor("sign_in_fab")
+        waitForReady("sign_in_fab")
         val before = requireNotNull(FirebaseAuth.getInstance().currentUser)
         assertTrue(before.isAnonymous)
         compose.onNodeWithTag("sign_in_fab").performClick()
@@ -191,11 +198,11 @@ class FirebaseActorSignInTest {
     @Test
     fun invalidCredentialDoesNotCreateAnAuthenticatedSession() {
         credentialMode = "invalid"
-        waitFor("sign_in_fab")
+        waitForReady("sign_in_fab")
         val before = requireNotNull(FirebaseAuth.getInstance().currentUser)
         compose.onNodeWithTag("sign_in_fab").performClick()
         compose.waitUntil(30_000) {
-            compose.onAllNodesWithText("Sign-in isn’t configured for this app.")
+            compose.onAllNodesWithText("Sign-in couldn't be completed. Try again.")
                 .fetchSemanticsNodes().isNotEmpty()
         }
         val after = requireNotNull(FirebaseAuth.getInstance().currentUser)
@@ -205,11 +212,11 @@ class FirebaseActorSignInTest {
 
     @Test
     fun organizerStartsAndFinishesAnActivityThroughTheApp() {
-        waitFor("sign_in_fab")
+        waitForReady("sign_in_fab")
         compose.onNodeWithTag("sign_in_fab").performClick()
-        waitFor("start_activity_fab")
+        waitForReady("start_activity_fab")
         compose.onNodeWithTag("start_activity_fab").performClick()
-        waitFor("show_qr_fab")
+        waitForOutcome("show_qr_fab")
 
         val uid = requireNotNull(FirebaseAuth.getInstance().currentUser).uid
         val activities = FirebaseFirestore.getInstance().collection("activities")
@@ -235,7 +242,9 @@ class FirebaseActorSignInTest {
                 .setApiKey("AIzaSy000000000000000000000000000000000").build(),
             "actor-organizer-${UUID.randomUUID()}",
         )
-        val organizerAuth = FirebaseAuth.getInstance(fixtureApp).also { it.useEmulator("10.0.2.2", 42005) }
+        val organizerAuth = FirebaseAuth.getInstance(fixtureApp).also {
+            it.useEmulator(AuthBuildConfig.FIREBASE_EMULATOR_HOST, AuthBuildConfig.FIREBASE_AUTH_EMULATOR_PORT.toInt())
+        }
         var mapScenario: ActivityScenario<HiltTestActivity>? = null
         try {
             Tasks.await(
@@ -243,7 +252,12 @@ class FirebaseActorSignInTest {
                 15,
                 TimeUnit.SECONDS,
             )
-            val functions = FirebaseFunctions.getInstance(fixtureApp).also { it.useEmulator("10.0.2.2", 42007) }
+            val functions = FirebaseFunctions.getInstance(fixtureApp).also {
+                it.useEmulator(
+                    DataBuildConfig.FIREBASE_EMULATOR_HOST,
+                    DataBuildConfig.FIREBASE_FUNCTIONS_EMULATOR_PORT.toInt(),
+                )
+            }
             val result = Tasks.await(functions.getHttpsCallable("startActivity").call(emptyMap<String, Any>()), 30, TimeUnit.SECONDS)
             val activityId = requireNotNull((result.data as? Map<*, *>)?.get("activityId") as? String)
             val organizerId = requireNotNull(organizerAuth.currentUser).uid
@@ -261,14 +275,19 @@ class FirebaseActorSignInTest {
                     }
                 }
             }
-            waitFor("join_activity_fab")
+            waitForReady("join_activity_fab")
             compose.onNodeWithTag("join_activity_fab").performClick()
             waitFor("actor_emit_qr")
             compose.onNodeWithTag("actor_emit_qr").performClick()
-            waitFor("hail_organiser_fab")
+            waitForOutcome("hail_organiser_fab")
 
             val participantId = requireNotNull(FirebaseAuth.getInstance().currentUser).uid
-            val fixtureStore = FirebaseFirestore.getInstance(fixtureApp).also { it.useEmulator("10.0.2.2", 42006) }
+            val fixtureStore = FirebaseFirestore.getInstance(fixtureApp).also {
+                it.useEmulator(
+                    DataBuildConfig.FIREBASE_EMULATOR_HOST,
+                    DataBuildConfig.FIREBASE_FIRESTORE_EMULATOR_PORT.toInt(),
+                )
+            }
             val participant = fixtureStore.collection("activities").document(activityId)
                 .collection("participants").document(participantId)
             assertEquals(true, Tasks.await(participant.get(), 15, TimeUnit.SECONDS).exists())
@@ -283,8 +302,32 @@ class FirebaseActorSignInTest {
         }
     }
 
-    private fun waitFor(tag: String) = compose.waitUntil(30_000) {
+    private fun waitFor(tag: String) {
+        try {
+            compose.waitUntil(30_000) {
+                compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
+            }
+        } catch (failure: androidx.compose.ui.test.ComposeTimeoutException) {
+            compose.onRoot(useUnmergedTree = true).printToLog("ActorE2E-$tag")
+            throw failure
+        }
+    }
+
+    private fun waitForOutcome(tag: String) {
+        compose.waitUntil(30_000) {
+            compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() ||
+                compose.onAllNodesWithTag("map_state_error").fetchSemanticsNodes().isNotEmpty() ||
+                compose.onAllNodesWithTag("map_state_recoverable_error").fetchSemanticsNodes().isNotEmpty()
+        }
+        if (compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isEmpty()) {
+            compose.onRoot(useUnmergedTree = true).printToLog("ActorE2E-$tag-outcome")
+            throw AssertionError("Actor flow entered an error state before showing $tag")
+        }
+    }
+
+    private fun waitForReady(tag: String) = compose.waitUntil(30_000) {
         health.checkGeneration.value > 0 &&
+            health.services.value.all { it.status == BackendHealthStatus.WORKING } &&
             compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() &&
             compose.onAllNodesWithText("Service unavailable").fetchSemanticsNodes().isEmpty()
     }
@@ -293,3 +336,12 @@ class FirebaseActorSignInTest {
         value.toByteArray(Charsets.UTF_8), Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP,
     )
 }
+
+private fun actorPermissions(): Array<String> = buildList {
+    add(Manifest.permission.ACCESS_FINE_LOCATION)
+    add(Manifest.permission.ACCESS_COARSE_LOCATION)
+    add(Manifest.permission.CAMERA)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        add(Manifest.permission.POST_NOTIFICATIONS)
+    }
+}.toTypedArray()
