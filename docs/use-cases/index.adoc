@@ -65,10 +65,14 @@ and the hosted emulator runs the suite on every change.
 | UC-24 | `CanonicalUseCasesTest.uc24_finishedActivityReturnsSilentlyToIdle`
 |===
 
+The `CanonicalUseCasesTest` scenarios above use substituted repositories and a
+fake location client. They support UI and component coverage; they do not
+exercise the production Firebase data plane as end-to-end actor journeys.
+
 UC-07 is reconciled with the current accepted UX: anonymous users see
 *Sign in*, while *Start an activity* is offered only after sign-in. UC-19
 tests the participant safety-state progression (delayed, needs help, and
-okay) through the authoritative activity boundary. The broadcast journeys
+okay) through the substituted activity boundary. The broadcast journeys
 exercise in-app delivery, silent read recovery, and cancellation after leave
 for `UC-ACTIVITY-007`. UC-22's
 organiser acknowledgement controls remain deliberately deferred: the
