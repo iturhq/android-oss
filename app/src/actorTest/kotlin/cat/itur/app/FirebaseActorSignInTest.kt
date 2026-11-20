@@ -464,7 +464,7 @@ class FirebaseActorSignInTest {
             waitForCamera(map) { camera -> camera.near(41.3874, 2.1686) }
             val beforeGroup = settledCamera(map)
             compose.onNodeWithTag("zoom_group_fab").performClick().assertIsSelected()
-            waitForCamera(map) { camera ->
+            waitForCamera(map, "group fit from $beforeGroup") { camera ->
                 camera.contains(41.3874, 2.1686) &&
                     camera.contains(41.3920, 2.1649) &&
                     camera.contains(41.3960, 2.1750) &&
@@ -474,7 +474,7 @@ class FirebaseActorSignInTest {
             assertTrue("Settled group viewport excludes a participant: $groupCamera", groupCamera.contains(41.3874, 2.1686) && groupCamera.contains(41.3920, 2.1649) && groupCamera.contains(41.3960, 2.1750))
             assertTrue("Group camera did not zoom out: $beforeGroup -> $groupCamera", groupCamera.zoom < beforeGroup.zoom - 0.1)
             compose.onNodeWithTag("recenter_fab").performClick().assertIsSelected()
-            waitForCamera(map) { camera -> camera.near(41.3874, 2.1686) && camera.zoom > groupCamera.zoom + 0.1 }
+            waitForCamera(map, "recenter from $groupCamera") { camera -> camera.near(41.3874, 2.1686) && camera.zoom > groupCamera.zoom + 0.1 }
             val recentered = settledCamera(map)
             assertTrue("Settled camera did not recenter: $recentered", recentered.near(41.3874, 2.1686))
             assertTrue("Recenter did not zoom in: $groupCamera -> $recentered", recentered.zoom > groupCamera.zoom + 0.1)
@@ -878,8 +878,12 @@ class FirebaseActorSignInTest {
         return requireNotNull(result.get())
     }
 
-    private fun waitForCamera(map: MapLibreMap, condition: (ActorCameraSnapshot) -> Boolean) {
-        compose.waitUntil(30_000) { condition(cameraSnapshot(map)) }
+    private fun waitForCamera(map: MapLibreMap, description: String = "camera", condition: (ActorCameraSnapshot) -> Boolean) {
+        try {
+            compose.waitUntil(30_000) { condition(cameraSnapshot(map)) }
+        } catch (failure: androidx.compose.ui.test.ComposeTimeoutException) {
+            throw AssertionError("Timed out waiting for $description; last=${cameraSnapshot(map)}", failure)
+        }
     }
 
     private fun settledCamera(map: MapLibreMap): ActorCameraSnapshot {
