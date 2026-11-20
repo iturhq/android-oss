@@ -1,7 +1,8 @@
 param(
     [string]$DeviceSerial = 'emulator-5554',
     [Parameter(Mandatory=$true)][string]$AdminPath,
-    [string]$TestClass = 'cat.itur.app.FirebaseActorSignInTest'
+    [string]$TestClass = 'cat.itur.app.FirebaseActorSignInTest',
+    [string]$RetainedArtifactDirectory = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -13,6 +14,7 @@ $runnerArguments = @{
     EmulatorResource = 'android-connected-prod-emulators'
     AdminPath = $AdminPath
     TestClass = $TestClass
+    RetainedArtifactDirectory = $RetainedArtifactDirectory
 }
 
 # Every run uses fresh guest data without changing the shared Modern AVD.

@@ -5,6 +5,7 @@ param(
     [string]$EmulatorResource = 'android-connected-prod-emulators',
     [string]$AdminPath = (Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'admin-web'),
     [string]$TestClass = '',
+    [string]$RetainedArtifactDirectory = '',
     [int]$AuthPort = 42005,
     [int]$FirestorePort = 42006,
     [int]$FunctionsPort = 42007,
@@ -83,6 +84,33 @@ function Invoke-Native([string]$Command, [string[]]$Arguments) {
     } finally {
         $ErrorActionPreference = $previousErrorActionPreference
     }
+}
+
+function Retain-InstalledApk(
+    [string]$PackageName,
+    [string]$OutputName,
+    [string]$ExpectedApk
+) {
+    $packagePathOutput = (Invoke-Native 'adb' @('-s', $DeviceSerial, 'shell', 'pm', 'path', $PackageName))
+    if ($script:LastNativeExitCode -ne 0) { throw "Could not resolve installed package $PackageName." }
+    $packagePaths = @($packagePathOutput -split "`r?`n" | Where-Object { $_ -like 'package:*' })
+    if ($packagePaths.Count -ne 1) {
+        throw "Expected one installed APK for $PackageName; found $($packagePaths.Count)."
+    }
+
+    $devicePath = $packagePaths[0].Substring('package:'.Length).Trim()
+    $destination = Join-Path $RetainedArtifactDirectory $OutputName
+    Invoke-Native 'adb' @('-s', $DeviceSerial, 'pull', $devicePath, $destination)
+    if ($script:LastNativeExitCode -ne 0 -or -not (Test-Path -LiteralPath $destination -PathType Leaf)) {
+        throw "Could not retain the installed APK for $PackageName."
+    }
+
+    $installedHash = (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash
+    $expectedHash = (Get-FileHash -LiteralPath $ExpectedApk -Algorithm SHA256).Hash
+    if ($installedHash -ne $expectedHash) {
+        throw "Installed APK hash for $PackageName differs from the qualified build artifact."
+    }
+    Write-Output "Installed APK receipt: package=$PackageName; sha256=$installedHash; file=$destination"
 }
 
 function Stop-RunnerProcess([int]$ProcessId) {
@@ -261,6 +289,13 @@ try {
         }
         Invoke-Native '.\gradlew.bat' $gradleArguments
         if ($script:LastNativeExitCode -ne 0) { throw 'connectedLocalDebugAndroidTest failed.' }
+        if ($RetainedArtifactDirectory) {
+            New-Item -ItemType Directory -Path $RetainedArtifactDirectory -Force | Out-Null
+            Retain-InstalledApk 'cat.itur.app.oss.local' 'app-local-debug-installed.apk' `
+                (Join-Path (Get-Location) 'app\build\outputs\apk\local\debug\app-local-debug.apk')
+            Retain-InstalledApk 'cat.itur.app.oss.local.test' 'app-local-debug-androidTest-installed.apk' `
+                (Join-Path (Get-Location) 'app\build\outputs\apk\androidTest\local\debug\app-local-debug-androidTest.apk')
+        }
     } finally {
         Pop-Location
     }
