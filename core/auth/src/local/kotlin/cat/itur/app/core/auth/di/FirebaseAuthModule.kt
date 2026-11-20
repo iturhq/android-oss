@@ -5,6 +5,7 @@
 
 package cat.itur.app.core.auth.di
 
+import cat.itur.app.core.auth.BuildConfig
 import cat.itur.app.core.auth.health.FirebaseAuthBackendHealthCheck
 import cat.itur.app.core.data.health.BackendHealthCheck
 import com.google.firebase.auth.FirebaseAuth

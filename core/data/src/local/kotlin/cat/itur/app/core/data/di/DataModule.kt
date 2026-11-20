@@ -6,6 +6,7 @@
 package cat.itur.app.core.data.di
 
 import android.content.Context
+import cat.itur.app.core.data.BuildConfig
 import cat.itur.app.core.data.health.BackendHealthCheck
 import cat.itur.app.core.data.health.FirestoreBackendHealthCheck
 import cat.itur.app.core.data.repository.ActivityRepository
