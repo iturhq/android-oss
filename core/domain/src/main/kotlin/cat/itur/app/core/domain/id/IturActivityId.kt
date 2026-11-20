@@ -8,6 +8,12 @@ package cat.itur.app.core.domain.id
 import java.net.URI
 
 private const val ACTIVITY_LINK_HOST = "itur.cat"
+private const val ACTIVITY_LINK_PART_COUNT = 5
+private const val ACTIVITY_LINK_TENANT_MARKER = "t"
+private const val ACTIVITY_LINK_ACTIVITY_MARKER = "a"
+private const val TENANT_PART_INDEX = 2
+private const val ACTIVITY_MARKER_PART_INDEX = 3
+private const val ACTIVITY_ID_PART_INDEX = 4
 private val RESERVED_TENANTS = setOf("a", "t", "admin", "api", "www")
 
 @JvmInline
@@ -33,25 +39,50 @@ sealed interface IturActivityLink {
     data object NotActivityLink : IturActivityLink
 
     companion object {
-        fun from(url: String): IturActivityLink {
-            val uri = runCatching { URI(url) }.getOrNull() ?: return NotActivityLink
-            if (uri.scheme?.lowercase() !in setOf("http", "https") ||
-                !uri.host.equals(ACTIVITY_LINK_HOST, ignoreCase = true) ||
-                uri.port != -1 ||
-                uri.userInfo != null
-            ) {
-                return NotActivityLink
-            }
-
-            val parts = uri.rawPath?.split('/') ?: return NotActivityLink
-            if (parts.size != 5 || parts[0].isNotEmpty() || parts[1] != "t" || parts[3] != "a") {
-                return NotActivityLink
-            }
-            val tenant = IturTenantId.from(parts[2]) ?: return NotActivityLink
-            val activityId = runCatching { IturActivityId(parts[4]) }.getOrNull() ?: return NotActivityLink
-            return if (tenant == IturTenantId.DEFAULT) DefaultTenant(activityId) else OtherTenant(tenant, activityId)
-        }
+        fun from(url: String): IturActivityLink = runCatching { URI(url) }
+            .getOrNull()
+            ?.toIturActivityLink()
+            ?: NotActivityLink
     }
+}
+
+private fun URI.toIturActivityLink(): IturActivityLink? = takeIf(URI::isSupportedActivityLink)
+    ?.rawPath
+    ?.split('/')
+    ?.takeIf(::isActivityLinkPath)
+    ?.toIturActivityLink()
+
+private fun URI.isSupportedActivityLink(): Boolean = listOf(
+    scheme?.lowercase() in setOf("http", "https"),
+    host.equals(ACTIVITY_LINK_HOST, ignoreCase = true),
+    port == -1,
+    userInfo == null,
+).all { it }
+
+private fun isActivityLinkPath(parts: List<String>): Boolean = listOf(
+    parts.size == ACTIVITY_LINK_PART_COUNT,
+    parts.firstOrNull().isNullOrEmpty(),
+    parts.getOrNull(1) == ACTIVITY_LINK_TENANT_MARKER,
+    parts.getOrNull(ACTIVITY_MARKER_PART_INDEX) == ACTIVITY_LINK_ACTIVITY_MARKER,
+).all { it }
+
+private fun List<String>.toIturActivityLink(): IturActivityLink? = parseActivityLink(this)
+
+private fun parseActivityLink(parts: List<String>): IturActivityLink? {
+    val tenant = IturTenantId.from(parts[TENANT_PART_INDEX])
+    return linkFrom(tenant, parts[ACTIVITY_ID_PART_INDEX])
+}
+
+private fun linkFrom(tenant: IturTenantId?, activityId: String): IturActivityLink? = tenant?.let {
+    runCatching { IturActivityId(activityId) }.getOrNull()?.let { parsedActivityId ->
+        link(it, parsedActivityId)
+    }
+}
+
+private fun link(tenant: IturTenantId, id: IturActivityId): IturActivityLink = if (tenant == IturTenantId.DEFAULT) {
+    IturActivityLink.DefaultTenant(id)
+} else {
+    IturActivityLink.OtherTenant(tenant, id)
 }
 
 // WARNING: Value class is not well supported by Firestore.

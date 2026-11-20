@@ -177,10 +177,13 @@ internal sealed interface ScannedActivityJoinResult {
     data object Invalid : ScannedActivityJoinResult
 }
 
-internal fun scannedActivityJoinResult(code: String): ScannedActivityJoinResult = when (val link = IturActivityLink.from(code)) {
-    is IturActivityLink.DefaultTenant -> ScannedActivityJoinResult.Join(link.activityId)
-    is IturActivityLink.OtherTenant -> ScannedActivityJoinResult.UnsupportedTenant
-    IturActivityLink.NotActivityLink -> ScannedActivityJoinResult.Invalid
+internal fun scannedActivityJoinResult(code: String): ScannedActivityJoinResult {
+    val link = IturActivityLink.from(code)
+    return when (link) {
+        is IturActivityLink.DefaultTenant -> ScannedActivityJoinResult.Join(link.activityId)
+        is IturActivityLink.OtherTenant -> ScannedActivityJoinResult.UnsupportedTenant
+        IturActivityLink.NotActivityLink -> ScannedActivityJoinResult.Invalid
+    }
 }
 
 @Composable
