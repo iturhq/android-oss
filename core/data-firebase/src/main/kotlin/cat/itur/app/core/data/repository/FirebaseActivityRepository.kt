@@ -553,7 +553,7 @@ private fun IturActivityDTO.toDomain(
     canonicalState: CanonicalParticipantState = CanonicalParticipantState(),
 ): IturActivity {
     val organizerUserId = UserId(organizerId)
-    val participantUserIds = participantIds.map { UserId(it) }
+    val participantUserIds = (participantIds + canonicalState.memberIds).distinct().map(::UserId)
     val signalEligibleIds = (
         participantUserIds + canonicalState.memberIds.map(::UserId)
         ).toSet() - organizerUserId
