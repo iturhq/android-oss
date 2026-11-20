@@ -138,6 +138,26 @@ class FirebaseActivityRepositoryTest {
         admissionGateway,
     )
 
+    private fun repositoryForActivity(
+        dto: IturActivityDTO,
+        canonicalStateLoader: suspend (DocumentReference) -> CanonicalParticipantState = {
+            CanonicalParticipantState()
+        },
+    ): FirebaseActivityRepository {
+        val docRef = mockk<DocumentReference>()
+        val snapshot = activityDocument(dto = dto)
+        every { activitiesCollection.document(ACTIVITY_ID.value) } returns docRef
+        every { snapshot.exists() } returns true
+        every { docRef.get() } returns successfulTask(snapshot)
+        return FirebaseActivityRepository(
+            firestore,
+            mockk<BackendHealthReporter>(relaxed = true),
+            transactionExecutor,
+            admissionGateway,
+            canonicalStateLoader,
+        )
+    }
+
     @Test
     fun `GIVEN the production Firestore adapters WHEN changing status THEN their transaction result is mapped`() = runBlocking {
         val docRef = mockk<DocumentReference>()
@@ -190,6 +210,7 @@ class FirebaseActivityRepositoryTest {
             ParticipantSignal.DELAYED,
             assertIs<DataResult.Success<IturActivity>>(result).data.participantSignals[PARTICIPANT_ID],
         )
+        assertEquals(listOf(ORGANIZER_ID, PARTICIPANT_ID), result.data.participantIds)
     }
 
     @Test
@@ -385,6 +406,67 @@ class FirebaseActivityRepositoryTest {
         val result = repository.getActivity(ACTIVITY_ID)
 
         assertEquals(ACTIVITY_ID, assertIs<DataResult.Success<IturActivity>>(result).data.id)
+    }
+
+    @Test
+    fun `GIVEN organizer-only storage WHEN getting an activity THEN membership contains the organizer`() = runBlocking {
+        val result = repositoryForActivity(
+            ACTIVITY_DTO.copy(participantIds = emptyList()),
+        ).getActivity(ACTIVITY_ID)
+
+        assertEquals(
+            listOf(ORGANIZER_ID),
+            assertIs<DataResult.Success<IturActivity>>(result).data.participantIds,
+        )
+    }
+
+    @Test
+    fun `GIVEN legacy parent members WHEN getting an activity THEN membership includes them once`() = runBlocking {
+        val result = repositoryForActivity(
+            ACTIVITY_DTO.copy(participantIds = listOf(ORGANIZER_ID.value, PARTICIPANT_ID.value)),
+        ).getActivity(ACTIVITY_ID)
+
+        assertEquals(
+            listOf(ORGANIZER_ID, PARTICIPANT_ID),
+            assertIs<DataResult.Success<IturActivity>>(result).data.participantIds,
+        )
+    }
+
+    @Test
+    fun `GIVEN a subcollection member WHEN getting an activity THEN membership includes the joined user`() = runBlocking {
+        val result = repositoryForActivity(
+            ACTIVITY_DTO.copy(participantIds = listOf(ORGANIZER_ID.value)),
+        ) {
+            CanonicalParticipantState(memberIds = setOf(PARTICIPANT_ID.value))
+        }.getActivity(ACTIVITY_ID)
+
+        assertEquals(
+            listOf(ORGANIZER_ID, PARTICIPANT_ID),
+            assertIs<DataResult.Success<IturActivity>>(result).data.participantIds,
+        )
+    }
+
+    @Test
+    fun `GIVEN a departed subcollection member WHEN reloading an activity THEN membership drops the user`() = runBlocking {
+        var currentMemberIds = setOf(PARTICIPANT_ID.value)
+        val membershipRepository = repositoryForActivity(
+            ACTIVITY_DTO.copy(participantIds = listOf(ORGANIZER_ID.value)),
+        ) {
+            CanonicalParticipantState(memberIds = currentMemberIds)
+        }
+
+        val joined = membershipRepository.getActivity(ACTIVITY_ID)
+        currentMemberIds = emptySet()
+        val departed = membershipRepository.getActivity(ACTIVITY_ID)
+
+        assertEquals(
+            listOf(ORGANIZER_ID, PARTICIPANT_ID),
+            assertIs<DataResult.Success<IturActivity>>(joined).data.participantIds,
+        )
+        assertEquals(
+            listOf(ORGANIZER_ID),
+            assertIs<DataResult.Success<IturActivity>>(departed).data.participantIds,
+        )
     }
 
     @Test
