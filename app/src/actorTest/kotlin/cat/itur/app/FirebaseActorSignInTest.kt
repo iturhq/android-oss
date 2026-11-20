@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.location.Location
 import android.os.Build
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import android.util.Base64
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
@@ -686,6 +687,7 @@ class FirebaseActorSignInTest {
         val organizer = createOrganizerActivity()
         val message = "Permission fallback ${UUID.randomUUID()}"
         try {
+            setNotificationPermissionDeniedByUser()
             assertEquals(
                 PackageManager.PERMISSION_DENIED,
                 ContextCompat.checkSelfPermission(
@@ -700,6 +702,7 @@ class FirebaseActorSignInTest {
 
             waitForText("Alert: $message")
         } finally {
+            clearNotificationPermissionUserDecision()
             organizer.close()
         }
     }
@@ -796,6 +799,28 @@ class FirebaseActorSignInTest {
             health.services.value.all { it.status == BackendHealthStatus.WORKING } &&
             hasTag(tag) &&
             !hasText("Service unavailable")
+    }
+
+    private fun setNotificationPermissionDeniedByUser() {
+        val packageName = InstrumentationRegistry.getInstrumentation().targetContext.packageName
+        executeDeviceShell("pm revoke $packageName ${Manifest.permission.POST_NOTIFICATIONS}")
+        executeDeviceShell(
+            "pm set-permission-flags $packageName ${Manifest.permission.POST_NOTIFICATIONS} user-set user-fixed",
+        )
+    }
+
+    private fun clearNotificationPermissionUserDecision() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val packageName = InstrumentationRegistry.getInstrumentation().targetContext.packageName
+        executeDeviceShell(
+            "pm clear-permission-flags $packageName ${Manifest.permission.POST_NOTIFICATIONS} user-set user-fixed",
+        )
+    }
+
+    private fun executeDeviceShell(command: String) {
+        ParcelFileDescriptor.AutoCloseInputStream(
+            InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command),
+        ).use { it.readBytes() }
     }
 
     private fun hasTag(tag: String): Boolean = runCatching {
