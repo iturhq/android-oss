@@ -7,6 +7,11 @@ package cat.itur.app
 import android.Manifest
 import android.content.Context
 import android.util.Base64
+import androidx.activity.compose.setContent
+import androidx.compose.material3.Button
+import androidx.compose.material3.Text
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -23,21 +28,40 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
 import cat.itur.app.core.auth.repository.GoogleCredentialSource
 import cat.itur.app.core.auth.config.GoogleSignInConfig
+import cat.itur.app.core.auth.health.FirebaseAuthBackendHealthCheck
+import cat.itur.app.core.auth.repository.FirebaseUserRepository
+import cat.itur.app.core.data.health.BackendHealthCheck
+import cat.itur.app.core.data.health.FirestoreBackendHealthCheck
+import cat.itur.app.core.data.repository.ActivityRepository
+import cat.itur.app.core.data.repository.FirebaseActivityRepository
+import cat.itur.app.core.data.repository.FirebaseLocationRepository
+import cat.itur.app.core.data.repository.LocationRepository
+import cat.itur.app.core.data.repository.ParticipantSignalRepository
+import cat.itur.app.core.data.repository.UserRepository
 import cat.itur.app.di.AppConfigModule
 import cat.itur.app.feature.map.config.LocationUpdateConfig
 import cat.itur.app.feature.map.config.MapStyleConfig
 import cat.itur.app.feature.map.health.BackendHealthRecoveryCoordinator
+import cat.itur.app.feature.map.health.MapStyleBackendHealthCheck
+import cat.itur.app.core.domain.id.IturActivityId
+import cat.itur.app.core.domain.id.url
+import cat.itur.app.core.ui.theme.IturTheme
+import cat.itur.app.feature.map.HiltTestActivity
+import cat.itur.app.feature.map.ui.MapScreen
 import com.google.android.gms.tasks.Tasks
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseOptions
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.functions.FirebaseFunctions
 import dagger.hilt.android.testing.BindValue
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
 import dagger.hilt.android.testing.UninstallModules
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -56,6 +80,11 @@ import kotlin.concurrent.thread
 @UninstallModules(AppConfigModule::class)
 class FirebaseActorSignInTest {
     @Inject lateinit var health: BackendHealthRecoveryCoordinator
+    @Inject lateinit var userRepository: UserRepository
+    @Inject lateinit var activityRepository: ActivityRepository
+    @Inject lateinit var locationRepository: LocationRepository
+    @Inject lateinit var signalRepository: ParticipantSignalRepository
+    @Inject lateinit var healthChecks: Set<@JvmSuppressWildcards BackendHealthCheck>
     private val subject = "actor-${UUID.randomUUID()}"
     private var credentialMode = "valid"
     private val chooserReturned = AtomicBoolean(false)
@@ -111,6 +140,13 @@ class FirebaseActorSignInTest {
     @Before
     fun launch() {
         hilt.inject()
+        check(userRepository is FirebaseUserRepository)
+        check(activityRepository is FirebaseActivityRepository)
+        check(signalRepository === (activityRepository as FirebaseActivityRepository).participantSignalRepository)
+        check(locationRepository is FirebaseLocationRepository)
+        check(healthChecks.any { it is FirebaseAuthBackendHealthCheck })
+        check(healthChecks.any { it is FirestoreBackendHealthCheck })
+        check(healthChecks.any { it is MapStyleBackendHealthCheck })
         InstrumentationRegistry.getInstrumentation().runOnMainSync {
             MapLibre.getInstance(ApplicationProvider.getApplicationContext(), "", WellKnownTileServer.MapLibre)
         }
@@ -142,22 +178,29 @@ class FirebaseActorSignInTest {
     fun chooserCancellationKeepsTheActorSignedOut() {
         credentialMode = "cancel"
         waitFor("sign_in_fab")
+        val before = requireNotNull(FirebaseAuth.getInstance().currentUser)
+        assertTrue(before.isAnonymous)
         compose.onNodeWithTag("sign_in_fab").performClick()
         compose.waitUntil(30_000) { chooserReturned.get() }
         compose.onNodeWithTag("sign_in_fab").assertIsDisplayed()
-        assertNull(FirebaseAuth.getInstance().currentUser)
+        val after = requireNotNull(FirebaseAuth.getInstance().currentUser)
+        assertTrue(after.isAnonymous)
+        assertEquals(before.uid, after.uid)
     }
 
     @Test
     fun invalidCredentialDoesNotCreateAnAuthenticatedSession() {
         credentialMode = "invalid"
         waitFor("sign_in_fab")
+        val before = requireNotNull(FirebaseAuth.getInstance().currentUser)
         compose.onNodeWithTag("sign_in_fab").performClick()
         compose.waitUntil(30_000) {
             compose.onAllNodesWithText("Sign-in isn’t configured for this app.")
                 .fetchSemanticsNodes().isNotEmpty()
         }
-        assertNull(FirebaseAuth.getInstance().currentUser)
+        val after = requireNotNull(FirebaseAuth.getInstance().currentUser)
+        assertTrue(after.isAnonymous)
+        assertEquals(before.uid, after.uid)
     }
 
     @Test
@@ -180,6 +223,64 @@ class FirebaseActorSignInTest {
         waitFor("start_activity_fab")
         val finished = Tasks.await(activity.reference.get(), 15, TimeUnit.SECONDS)
         assertEquals("FINISHED", finished.getString("status"))
+    }
+
+    @Test
+    fun participantJoinsByControlledQrAndLeavesThroughTheApp() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val fixtureApp = FirebaseApp.initializeApp(
+            context,
+            FirebaseOptions.Builder().setProjectId("demo-itur")
+                .setApplicationId("1:1234567890:android:organizerfixture")
+                .setApiKey("AIzaSy000000000000000000000000000000000").build(),
+            "actor-organizer-${UUID.randomUUID()}",
+        )
+        val organizerAuth = FirebaseAuth.getInstance(fixtureApp).also { it.useEmulator("10.0.2.2", 42005) }
+        var mapScenario: ActivityScenario<HiltTestActivity>? = null
+        try {
+            Tasks.await(
+                organizerAuth.createUserWithEmailAndPassword("organizer-${UUID.randomUUID()}@example.test", "correct-horse-battery-staple"),
+                15,
+                TimeUnit.SECONDS,
+            )
+            val functions = FirebaseFunctions.getInstance(fixtureApp).also { it.useEmulator("10.0.2.2", 42007) }
+            val result = Tasks.await(functions.getHttpsCallable("startActivity").call(emptyMap<String, Any>()), 30, TimeUnit.SECONDS)
+            val activityId = requireNotNull((result.data as? Map<*, *>)?.get("activityId") as? String)
+            val organizerId = requireNotNull(organizerAuth.currentUser).uid
+            scenario?.close()
+            scenario = null
+            mapScenario = ActivityScenario.launch(HiltTestActivity::class.java)
+            mapScenario.onActivity { activity ->
+                activity.setContent {
+                    IturTheme {
+                        MapScreen(qrScanSheet = { _, onScan ->
+                            Button(onClick = { onScan(IturActivityId(activityId).url) }, modifier = Modifier.testTag("actor_emit_qr")) {
+                                Text("Scan fixture QR")
+                            }
+                        })
+                    }
+                }
+            }
+            waitFor("join_activity_fab")
+            compose.onNodeWithTag("join_activity_fab").performClick()
+            waitFor("actor_emit_qr")
+            compose.onNodeWithTag("actor_emit_qr").performClick()
+            waitFor("hail_organiser_fab")
+
+            val participantId = requireNotNull(FirebaseAuth.getInstance().currentUser).uid
+            val fixtureStore = FirebaseFirestore.getInstance(fixtureApp).also { it.useEmulator("10.0.2.2", 42006) }
+            val participant = fixtureStore.collection("activities").document(activityId)
+                .collection("participants").document(participantId)
+            assertEquals(true, Tasks.await(participant.get(), 15, TimeUnit.SECONDS).exists())
+            compose.onNodeWithTag("stop_activity_fab").performClick()
+            waitFor("join_activity_fab")
+            assertEquals(false, Tasks.await(participant.get(), 15, TimeUnit.SECONDS).exists())
+            assertEquals(organizerId, requireNotNull(organizerAuth.currentUser).uid)
+        } finally {
+            mapScenario?.close()
+            organizerAuth.currentUser?.let { Tasks.await(it.delete(), 15, TimeUnit.SECONDS) }
+            fixtureApp.delete()
+        }
     }
 
     private fun waitFor(tag: String) = compose.waitUntil(30_000) {

@@ -61,10 +61,12 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import java.util.Date
 import javax.inject.Inject
 @HiltViewModel
@@ -139,6 +141,9 @@ constructor(
     private var latestLocationSnapshot: List<ParticipantLocation> = emptyList()
     private var initialRestorePending = true
     private var initialRestoreRunning = false
+    private val initialRestoreSettled = MutableStateFlow(false)
+    // Identity changes must not race admission or another identity transition.
+    private val actorTransition = Mutex()
     private val locationReports = LocationReportController(
         LocationReportDependencies(
             locationsRepository = locationsRepository,
@@ -220,14 +225,18 @@ constructor(
             _ongoingActivityId.value = findOngoingActivity()?.id
 
             initialRestorePending = false
+            initialRestoreSettled.value = true
             // Location startup can fail while this asynchronous initial restore is still
             // resolving backend state. Do not hide its actor-facing recovery action.
             if (_uiState.value !is MapUiState.RecoverableError) {
                 _uiState.value = MapUiState.Idle()
             }
+        } catch (cancellation: CancellationException) {
+            throw cancellation
         } catch (e: Exception) {
             Log.e("MapViewModel", "Backend unavailable: ${e.message}", e)
             reportBackendFailure(e, assumeAllServices = true)
+            showIdentityRecovery()
         }
     }
 
@@ -329,16 +338,24 @@ constructor(
      */
     fun startActivity(context: Context) {
         viewModelScope.launch {
+            initialRestoreSettled.first { it }
+            if (!actorTransition.tryLock()) return@launch
+            if (!canBeginActivityTransition()) {
+                actorTransition.unlock()
+                return@launch
+            }
             val previousState = _uiState.value
             _uiState.value = MapUiState.Loading
             try {
                 // Organisers must be signed in; trigger sign-in automatically if needed.
                 if (_currentUser.value !is User.RegisteredUser) {
+                    if (!confirmNoActiveReservation()) return@launch
                     val signedIn = performSignIn(context) { startActivity(context) }
                     if (!signedIn) {
                         _uiState.value = previousState
                         return@launch
                     }
+                    if (_ongoingActivityId.value != null) return@launch
                 }
                 val organizer = requireNotNull(_currentUser.value)
 
@@ -373,6 +390,8 @@ constructor(
                 } else {
                     MapUiState.Error(message)
                 }
+            } finally {
+                actorTransition.unlock()
             }
         }
     }
@@ -402,7 +421,23 @@ constructor(
      */
     fun signIn(context: Context) {
         viewModelScope.launch {
-            performSignIn(context) { signIn(context) }
+            initialRestoreSettled.first { it }
+            if (!actorTransition.tryLock()) return@launch
+            try {
+                if (!canBeginIdleTransition()) return@launch
+                val previousState = _uiState.value
+                _uiState.value = MapUiState.Loading
+                if (!confirmNoActiveReservation()) return@launch
+                if (!performSignIn(context) { signIn(context) }) _uiState.value = previousState
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (failure: Exception) {
+                Log.e("MapViewModel", "Could not restore the signed-in session", failure)
+                reportBackendFailure(failure)
+                showIdentityRecovery()
+            } finally {
+                actorTransition.unlock()
+            }
         }
     }
 
@@ -413,6 +448,8 @@ constructor(
         is SignInResult.Success -> {
             _currentUser.value = result.user
             _signInPresentation.value = null
+            val active = findOngoingActivity()
+            if (active == null) triggerIdleState() else triggerOngoingState(active)
             true
         }
 
@@ -439,16 +476,109 @@ constructor(
      */
     fun signOut() {
         viewModelScope.launch {
+            initialRestoreSettled.first { it }
+            if (!actorTransition.tryLock()) return@launch
             try {
-                locationReports.invalidateAndJoin()
+                if (!canBeginIdleTransition()) return@launch
+                _uiState.value = MapUiState.Loading
+                val reservation = try {
+                    activityRepository.getActiveActivityId(requireNotNull(_currentUser.value).id)
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (failure: Exception) {
+                    Log.w("MapViewModel", "Could not check activity before sign-out", failure)
+                    DataResult.Error("Activity status unavailable")
+                }
+                if (reservation is DataResult.Success && reservation.data != null) {
+                    restoreReservedActivity(requireNotNull(reservation.data))
+                    return@launch
+                }
+                val remoteStatusUnknown = reservation !is DataResult.Success
+                try {
+                    locationReports.invalidateAndJoin()
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (failure: Exception) {
+                    Log.w("MapViewModel", "Local location cleanup failed during sign-out", failure)
+                }
                 userRepository.signOut()
-                _currentUser.value = userRepository.getCurrentUser()
+                _currentUser.value = null
+                initialRestorePending = true
+                initialRestoreSettled.value = false
                 triggerIdleState()
+                _uiState.value = MapUiState.Loading
+                _currentUser.value = userRepository.getCurrentUser()
+                initialRestorePending = false
+                initialRestoreSettled.value = true
+                triggerIdleState()
+                if (remoteStatusUnknown) {
+                    _uiState.value = MapUiState.Error("Signed out, but your previous activity could not be checked.")
+                }
+            } catch (cancellation: CancellationException) {
+                throw cancellation
             } catch (e: Exception) {
                 Log.e("MapViewModel", "Sign-out failed", e)
                 reportBackendFailure(e)
+                showIdentityRecovery()
+            } finally {
+                actorTransition.unlock()
             }
         }
+    }
+
+    private fun canBeginIdleTransition(): Boolean = !initialRestorePending &&
+        _currentUser.value != null && _ongoingActivityId.value == null && _uiState.value is MapUiState.Idle
+
+    private fun canBeginActivityTransition(): Boolean = !initialRestorePending &&
+        _currentUser.value != null && _uiState.value is MapUiState.Idle
+
+    private suspend fun confirmNoActiveReservation(): Boolean {
+        val user = requireNotNull(_currentUser.value)
+        return when (val reservation = activityRepository.getActiveActivityId(user.id)) {
+            is DataResult.Success -> if (reservation.data == null) {
+                true
+            } else { restoreReservedActivity(requireNotNull(reservation.data)); false }
+            is DataResult.Error, is DataResult.NotFound -> {
+                _uiState.value = MapUiState.Error("Couldn't check your current activity. Try again.")
+                false
+            }
+        }
+    }
+
+    private suspend fun restoreReservedActivity(activityId: IturActivityId) {
+        when (val result = activityRepository.getActivity(activityId)) {
+            is DataResult.Success -> triggerOngoingState(result.data)
+            is DataResult.Error, is DataResult.NotFound ->
+                _uiState.value = MapUiState.Error("Couldn't restore your current activity. Try again.")
+        }
+    }
+
+    private fun showIdentityRecovery() {
+        initialRestorePending = true
+        initialRestoreSettled.value = false
+        _uiState.value = MapUiState.RecoverableError(
+            message = "Couldn't restore your session. Try again.",
+            onRetry = {
+                viewModelScope.launch {
+                    if (!actorTransition.tryLock()) return@launch
+                    try {
+                        _currentUser.value = userRepository.getCurrentUser()
+                        val active = findOngoingActivity()
+                        initialRestorePending = false
+                        initialRestoreSettled.value = true
+                        if (active == null) triggerIdleState() else triggerOngoingState(active)
+                    } catch (cancellation: CancellationException) {
+                        throw cancellation
+                    } catch (failure: Exception) {
+                        reportBackendFailure(failure)
+                        showIdentityRecovery()
+                    } finally {
+                        actorTransition.unlock()
+                    }
+                }
+            },
+            onCancel = {},
+        )
     }
 
     /**
@@ -460,6 +590,12 @@ constructor(
     @Suppress("UnusedParameter")
     fun joinActivity(activityId: IturActivityId, context: Context) {
         viewModelScope.launch {
+            initialRestoreSettled.first { it }
+            if (!actorTransition.tryLock()) return@launch
+            if (!canBeginActivityTransition()) {
+                actorTransition.unlock()
+                return@launch
+            }
             val previousState = _uiState.value
             _uiState.value = MapUiState.Loading
             try {
@@ -499,6 +635,8 @@ constructor(
                 } else {
                     MapUiState.Error(message)
                 }
+            } finally {
+                actorTransition.unlock()
             }
         }
     }

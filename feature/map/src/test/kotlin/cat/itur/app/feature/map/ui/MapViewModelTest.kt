@@ -262,6 +262,55 @@ class MapViewModelTest {
     }
 
     @Test
+    fun `GIVEN an existing Google account activity WHEN signing in THEN it is restored before idle actions`() = runTest {
+        val registered = User.RegisteredUser(UserId("2"), "Test User", "test@example.com")
+        val vm = viewModel(
+            activityRepo = activityRepo(TestFixtures.ongoingActivity.copy(participantIds = listOf(TestFixtures.ORGANIZER_ID))),
+            userRepo = ScriptedSignInUserRepository(SignInResult.Success(registered)),
+        )
+
+        vm.signIn(context)
+        runCurrent()
+
+        assertEquals(registered, vm.currentUser.value)
+        assertEquals(TestFixtures.ONGOING_ACTIVITY_ID, vm.ongoingActivityId.value)
+        assertOngoing(vm)
+    }
+
+    @Test
+    fun `GIVEN an identity chooser in flight WHEN admission or logout is requested THEN neither can race it`() = runTest {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val anonymous = User.AnonymousUser(UserId("1"))
+        val users = mockk<UserRepository>(relaxed = true)
+        coEvery { users.getCurrentUser() } returns anonymous
+        coEvery { users.signIn(context) } coAnswers {
+            entered.complete(Unit)
+            release.await()
+            SignInResult.Cancelled
+        }
+        val activities = mockk<ActivityRepository>(relaxed = true)
+        coEvery { activities.getActiveActivityId(any()) } returns DataResult.Success(null)
+        coEvery { activities.getActivities(any()) } returns DataResult.Success(emptyList())
+        val vm = viewModel(activityRepo = activities, userRepo = users)
+        runCurrent()
+
+        vm.signIn(context)
+        entered.await()
+        vm.startActivity(context)
+        vm.joinActivity(TestFixtures.ONGOING_ACTIVITY_ID, context)
+        vm.signOut()
+        runCurrent()
+
+        coVerify(exactly = 0) { users.signOut() }
+        coVerify(exactly = 0) { activities.createActivity(anonymous.id) }
+        coVerify(exactly = 0) { activities.addParticipant(TestFixtures.ONGOING_ACTIVITY_ID, anonymous.id) }
+        release.complete(Unit)
+        runCurrent()
+        assertEquals(anonymous, vm.currentUser.value)
+    }
+
+    @Test
     fun `GIVEN user cancellation WHEN signing in THEN prior state is preserved and no failure is presented`() = runTest {
         val vm = viewModel(userRepo = ScriptedSignInUserRepository(SignInResult.Cancelled))
         val previousState = vm.uiState.value
@@ -426,7 +475,7 @@ class MapViewModelTest {
     }
 
     @Test
-    fun `GIVEN session restoration is pending WHEN joining THEN current user is resolved`() {
+    fun `GIVEN session restoration is pending WHEN joining THEN admission waits for the settled identity`() {
         runTest {
             val healthGate = CompletableDeferred<Unit>()
             val delayedHealthCheck = object : BackendHealthCheck {
@@ -449,9 +498,10 @@ class MapViewModelTest {
             vm.joinActivity(TestFixtures.ONGOING_ACTIVITY_ID, context)
             runCurrent()
 
-            assertOngoing(vm)
+            assertNull(vm.currentUser.value)
             healthGate.complete(Unit)
             runCurrent()
+            assertOngoing(vm)
         }
     }
 
@@ -2251,7 +2301,30 @@ class MapViewModelTest {
         vm.signOut()
         runCurrent()
 
-        assertIs<MapUiState.Idle>(vm.uiState.value)
+        assertIs<MapUiState.RecoverableError>(vm.uiState.value)
+    }
+
+    @Test
+    fun `GIVEN remote check and anonymous bootstrap fail WHEN signing out THEN local credentials are cleared`() = runTest {
+        val registered = User.RegisteredUser(UserId("1"), "User", "u@example.com")
+        val users = mockk<UserRepository>(relaxed = true)
+        coEvery { users.getCurrentUser() } returns registered andThenThrows IllegalStateException("offline")
+        coEvery { users.signOut() } just Runs
+        val activities = mockk<ActivityRepository>(relaxed = true)
+        var reads = 0
+        coEvery { activities.getActiveActivityId(any()) } coAnswers {
+            if (reads++ == 0) DataResult.Success(null) else DataResult.Error("offline")
+        }
+        coEvery { activities.getActivities(any()) } returns DataResult.Success(emptyList())
+        val vm = viewModel(activityRepo = activities, userRepo = users)
+        runCurrent()
+
+        vm.signOut()
+        runCurrent()
+
+        coVerify(exactly = 1) { users.signOut() }
+        assertNull(vm.currentUser.value)
+        assertIs<MapUiState.RecoverableError>(vm.uiState.value)
     }
 
     @Test
