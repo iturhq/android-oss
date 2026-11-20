@@ -8,14 +8,14 @@
 All E2E use cases are listed below.
 Each use case covers a single user scenario and specifies preconditions, steps, expected results, and the UI identifiers required for test implementation.
 
-// coverage-ledger: UC-AUTH-001 | UI with fakes | CanonicalUseCasesTest.uc03_signInHappyPath
-// coverage-ledger: UC-ACTIVITY-001 | UI with fakes | CanonicalUseCasesTest.uc06_startActivityHappyPath
-// coverage-ledger: UC-ACTIVITY-002 | UI with fakes | CanonicalUseCasesTest.uc09_joinActivityFromValidQr
-// coverage-ledger: UC-ACTIVITY-003 | UI with fakes | CanonicalUseCasesTest.uc17_recenterAfterLocationFixKeepsOngoingState
-// coverage-ledger: UC-ACTIVITY-004 | UI with fakes | CanonicalUseCasesTest.uc18_trackGroupWithKnownLocationsKeepsOngoingState
-// coverage-ledger: UC-ACTIVITY-005 | UI with fakes | CanonicalUseCasesTest.uc19_participantCanEscalateAndClearSafetySignal
-// coverage-ledger: UC-ACTIVITY-006 | UI with fakes | CanonicalUseCasesTest.uc14_organizerStopsActivityForEveryone
-// coverage-ledger: UC-ACTIVITY-007 | UI with fakes | CanonicalUseCasesTest.broadcastAppearsInAppDuringAnOngoingActivity
+// coverage-ledger: UC-AUTH-001 | E2E | FirebaseActorSignInTest.signInUsesFirebaseAuthAndShowsOrganizerActions
+// coverage-ledger: UC-ACTIVITY-001 | E2E | FirebaseActorSignInTest.organizerStartsAndFinishesAnActivityThroughTheApp
+// coverage-ledger: UC-ACTIVITY-002 | E2E | FirebaseActorSignInTest.participantJoinsByControlledQrAndLeavesThroughTheApp
+// coverage-ledger: UC-ACTIVITY-003 | E2E | FirebaseActorSignInTest.controlledLocationIsSharedThroughTheRealFirebaseRepository
+// coverage-ledger: UC-ACTIVITY-004 | E2E | FirebaseActorSignInTest.controlledLocationIsSharedThroughTheRealFirebaseRepository
+// coverage-ledger: UC-ACTIVITY-005 | E2E | FirebaseActorSignInTest.participantWritesAndClearsSafetyThroughTheProductionService
+// coverage-ledger: UC-ACTIVITY-006 | E2E | FirebaseActorSignInTest.organizerStartsAndFinishesAnActivityThroughTheApp; FirebaseActorSignInTest.participantJoinsByControlledQrAndLeavesThroughTheApp
+// coverage-ledger: UC-ACTIVITY-007 | E2E | FirebaseActorSignInTest.operatorBroadcastAppearsThroughTheProductionService
 
 == Conventions
 
@@ -25,15 +25,32 @@ Each use case covers a single user scenario and specifies preconditions, steps, 
 
 == Executable coverage
 
-The test-scoped instrumented suite implements these IDs through the real
-`MapScreen`/`MapViewModel` Hilt graph. Compose Test drives application UI;
-UIAutomator is restricted to the Android-owned permission dialog in UC-01
-and UC-02. Scenario repositories replace network services deterministically,
-and the hosted emulator runs the suite on every change.
+The actor suite drives the real `MapScreen`/`MapViewModel` Hilt graph through
+production Firebase Auth, Firestore, and Functions repositories against an
+isolated leased emulator fixture. These are the principal E2E mappings:
 
 [cols="1,4"]
 |===
-| Use case | Instrumented scenario
+| Canonical ID | Real Firebase actor journey
+
+| `UC-AUTH-001` | `FirebaseActorSignInTest.signInUsesFirebaseAuthAndShowsOrganizerActions`
+| `UC-ACTIVITY-001` | `FirebaseActorSignInTest.organizerStartsAndFinishesAnActivityThroughTheApp`
+| `UC-ACTIVITY-002` | `FirebaseActorSignInTest.participantJoinsByControlledQrAndLeavesThroughTheApp`
+| `UC-ACTIVITY-003` | `FirebaseActorSignInTest.controlledLocationIsSharedThroughTheRealFirebaseRepository`
+| `UC-ACTIVITY-004` | `FirebaseActorSignInTest.controlledLocationIsSharedThroughTheRealFirebaseRepository`
+| `UC-ACTIVITY-005` | `FirebaseActorSignInTest.participantWritesAndClearsSafetyThroughTheProductionService`
+| `UC-ACTIVITY-006` | `FirebaseActorSignInTest.organizerStartsAndFinishesAnActivityThroughTheApp` and `participantJoinsByControlledQrAndLeavesThroughTheApp`
+| `UC-ACTIVITY-007` | `FirebaseActorSignInTest.operatorBroadcastAppearsThroughTheProductionService`
+|===
+
+The following scenario-repository suite remains valuable supporting UI and
+component coverage. Compose Test drives application UI; UIAutomator is
+restricted to Android-owned permission dialogs. These scenarios are not the
+E2E ledger source because their network services are substituted.
+
+[cols="1,4"]
+|===
+| Use case | Supporting instrumented scenario
 
 | UC-01 | `PermissionUseCasesTest.uc01_grantingLocationPermissionShowsIdleMapControls`
 | UC-02 | `PermissionUseCasesTest.uc02_denyingLocationPermissionShowsGuidanceWithoutMapControls`
