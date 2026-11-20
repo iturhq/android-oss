@@ -2,6 +2,7 @@
  * Itur © 2025 by Max Noé <code@itur.cat>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
+
 package cat.itur.app
 
 import android.Manifest
@@ -11,10 +12,12 @@ import android.location.Location
 import android.os.Build
 import android.os.Bundle
 import android.util.Base64
+import android.view.View
+import android.view.ViewGroup
 import androidx.activity.compose.setContent
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -29,20 +32,19 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.printToLog
+import androidx.core.content.ContextCompat
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.GetCredentialResponse
 import androidx.credentials.exceptions.GetCredentialCancellationException
-import androidx.core.content.ContextCompat
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
-import cat.itur.app.core.auth.repository.GoogleCredentialSource
 import cat.itur.app.core.auth.config.GoogleSignInConfig
 import cat.itur.app.core.auth.health.FirebaseAuthBackendHealthCheck
 import cat.itur.app.core.auth.repository.FirebaseUserRepository
-import cat.itur.app.core.auth.BuildConfig as AuthBuildConfig
+import cat.itur.app.core.auth.repository.GoogleCredentialSource
 import cat.itur.app.core.data.health.BackendHealthCheck
 import cat.itur.app.core.data.health.BackendHealthStatus
 import cat.itur.app.core.data.health.FirestoreBackendHealthCheck
@@ -52,24 +54,23 @@ import cat.itur.app.core.data.repository.FirebaseLocationRepository
 import cat.itur.app.core.data.repository.LocationRepository
 import cat.itur.app.core.data.repository.ParticipantSignalRepository
 import cat.itur.app.core.data.repository.UserRepository
-import cat.itur.app.core.data.BuildConfig as DataBuildConfig
+import cat.itur.app.core.domain.id.IturActivityId
+import cat.itur.app.core.domain.id.url
 import cat.itur.app.core.location.LocationClient
+import cat.itur.app.core.ui.theme.IturTheme
 import cat.itur.app.di.AppConfigModule
+import cat.itur.app.feature.map.HiltTestActivity
 import cat.itur.app.feature.map.config.LocationUpdateConfig
 import cat.itur.app.feature.map.config.MapStyleConfig
 import cat.itur.app.feature.map.health.BackendHealthRecoveryCoordinator
 import cat.itur.app.feature.map.health.MapStyleBackendHealthCheck
-import cat.itur.app.core.domain.id.IturActivityId
-import cat.itur.app.core.domain.id.url
-import cat.itur.app.core.ui.theme.IturTheme
-import cat.itur.app.feature.map.HiltTestActivity
 import cat.itur.app.feature.map.ui.LocalBroadcastPollIntervalMillis
 import cat.itur.app.feature.map.ui.MapScreen
 import com.google.android.gms.tasks.Tasks
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
-import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.functions.FirebaseFunctions
 import dagger.hilt.android.testing.BindValue
@@ -79,31 +80,45 @@ import dagger.hilt.android.testing.UninstallModules
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
-import org.junit.Assume.assumeTrue
 import org.maplibre.android.MapLibre
 import org.maplibre.android.WellKnownTileServer
-import java.util.UUID
+import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.geometry.LatLngBounds
+import org.maplibre.android.maps.MapLibreMap
+import org.maplibre.android.maps.MapView
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import kotlin.concurrent.thread
+import kotlin.math.abs
+import cat.itur.app.core.auth.BuildConfig as AuthBuildConfig
+import cat.itur.app.core.data.BuildConfig as DataBuildConfig
 
 /** The chooser is controlled; the app, Firebase repository and Auth emulator remain real. */
 @HiltAndroidTest
 @UninstallModules(AppConfigModule::class)
 class FirebaseActorSignInTest {
     @Inject lateinit var health: BackendHealthRecoveryCoordinator
+
     @Inject lateinit var userRepository: UserRepository
+
     @Inject lateinit var activityRepository: ActivityRepository
+
     @Inject lateinit var locationRepository: LocationRepository
+
     @Inject lateinit var signalRepository: ParticipantSignalRepository
+
     @Inject lateinit var controlledLocation: ActorLocationClient
+
     @Inject lateinit var healthChecks: Set<@JvmSuppressWildcards BackendHealthCheck>
     private val subject = "actor-${UUID.randomUUID()}"
     private var credentialMode = "valid"
@@ -111,7 +126,11 @@ class FirebaseActorSignInTest {
     private val styleServer = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
     private val styleThread = thread(name = "actor-style-fixture", isDaemon = true) {
         while (!styleServer.isClosed) {
-            val socket = try { styleServer.accept() } catch (_: java.io.IOException) { break }
+            val socket = try {
+                styleServer.accept()
+            } catch (_: java.io.IOException) {
+                break
+            }
             socket.use {
                 val input = it.getInputStream().bufferedReader()
                 while (true) {
@@ -126,9 +145,14 @@ class FirebaseActorSignInTest {
         }
     }
 
-    @BindValue @JvmField val mapStyle = MapStyleConfig("http://127.0.0.1:${styleServer.localPort}/style.json")
-    @BindValue @JvmField val signInConfig = GoogleSignInConfig("actor-test")
-    @BindValue @JvmField val locationConfig = LocationUpdateConfig(2_000L)
+    @BindValue @JvmField
+    val mapStyle = MapStyleConfig("http://127.0.0.1:${styleServer.localPort}/style.json")
+
+    @BindValue @JvmField
+    val signInConfig = GoogleSignInConfig("actor-test")
+
+    @BindValue @JvmField
+    val locationConfig = LocationUpdateConfig(2_000L)
 
     @BindValue
     @JvmField
@@ -152,9 +176,14 @@ class FirebaseActorSignInTest {
         }
     }
 
-    @get:Rule(order = 0) val hilt = HiltAndroidRule(this)
-    @get:Rule(order = 1) val permissions = GrantPermissionRule.grant(*actorPermissions())
-    @get:Rule(order = 2) val compose = createEmptyComposeRule()
+    @get:Rule(order = 0)
+    val hilt = HiltAndroidRule(this)
+
+    @get:Rule(order = 1)
+    val permissions = GrantPermissionRule.grant(*actorPermissions())
+
+    @get:Rule(order = 2)
+    val compose = createEmptyComposeRule()
     private var scenario: ActivityScenario<MainActivity>? = null
     private var mapScenario: ActivityScenario<HiltTestActivity>? = null
     private lateinit var fixtureControlApp: FirebaseApp
@@ -376,7 +405,16 @@ class FirebaseActorSignInTest {
     fun controlledLocationIsSharedThroughTheRealFirebaseRepository() {
         grantLocationPermissions()
         val organizer = createOrganizerActivity()
+        val peerApp = newFirebaseApp("camera-peer")
+        val peerAuth = FirebaseAuth.getInstance(peerApp).also {
+            it.useEmulator(AuthBuildConfig.FIREBASE_EMULATOR_HOST, AuthBuildConfig.FIREBASE_AUTH_EMULATOR_PORT.toInt())
+        }
         try {
+            Tasks.await(peerAuth.signInAnonymously(), 15, TimeUnit.SECONDS)
+            val peerFunctions = FirebaseFunctions.getInstance(peerApp).also {
+                it.useEmulator(DataBuildConfig.FIREBASE_EMULATOR_HOST, DataBuildConfig.FIREBASE_FUNCTIONS_EMULATOR_PORT.toInt())
+            }
+            Tasks.await(peerFunctions.getHttpsCallable("joinActivity").call(mapOf("activityId" to organizer.activityId)), 30, TimeUnit.SECONDS)
             launchQrActor(IturActivityId(organizer.activityId).url)
             waitForOutcome("hail_organiser_fab")
             fixture(
@@ -385,6 +423,13 @@ class FirebaseActorSignInTest {
                 "userId" to requireNotNull(organizer.auth.currentUser).uid,
                 "latitude" to 41.3920,
                 "longitude" to 2.1649,
+            )
+            fixture(
+                "seedLocation",
+                "activityId" to organizer.activityId,
+                "userId" to requireNotNull(peerAuth.currentUser).uid,
+                "latitude" to 41.3960,
+                "longitude" to 2.1750,
             )
             compose.waitUntil(15_000) { controlledLocation.requestCount.get() > 0 }
 
@@ -398,19 +443,41 @@ class FirebaseActorSignInTest {
                     15,
                     TimeUnit.SECONDS,
                 )
-                matches.size() == 2 && matches.documents.any { it.getString("userId") == userId }
+                matches.size() == 3 && matches.documents.any { it.getString("userId") == userId }
             }
             waitFor("recenter_fab")
             compose.waitUntil(15_000) {
-                mapAccessibilityDescriptions().isNotEmpty()
+                val text = mapAccessibilityDescriptions().joinToString("; ")
+                "self" in text && "organiser" in text && "participant" in text
             }
             val descriptions = mapAccessibilityDescriptions().joinToString("; ")
             assertTrue("Expected self marker role in: $descriptions", "self" in descriptions)
             assertTrue("Expected organiser marker role in: $descriptions", "organiser" in descriptions)
+            assertTrue("Expected other participant marker role in: $descriptions", "participant" in descriptions)
+            val activityBefore = activityData(organizer)
+            val map = awaitActorMap()
+            waitForCamera(map) { camera -> camera.near(41.3874, 2.1686) }
+            val beforeGroup = settledCamera(map)
             compose.onNodeWithTag("zoom_group_fab").performClick().assertIsSelected()
+            waitForCamera(map) { camera ->
+                camera.contains(41.3874, 2.1686) &&
+                    camera.contains(41.3920, 2.1649) &&
+                    camera.contains(41.3960, 2.1750) &&
+                    camera.zoom < beforeGroup.zoom - 0.1
+            }
+            val groupCamera = settledCamera(map)
+            assertTrue("Settled group viewport excludes a participant: $groupCamera", groupCamera.contains(41.3874, 2.1686) && groupCamera.contains(41.3920, 2.1649) && groupCamera.contains(41.3960, 2.1750))
+            assertTrue("Group camera did not zoom out: $beforeGroup -> $groupCamera", groupCamera.zoom < beforeGroup.zoom - 0.1)
             compose.onNodeWithTag("recenter_fab").performClick().assertIsSelected()
+            waitForCamera(map) { camera -> camera.near(41.3874, 2.1686) && camera.zoom > groupCamera.zoom + 0.1 }
+            val recentered = settledCamera(map)
+            assertTrue("Settled camera did not recenter: $recentered", recentered.near(41.3874, 2.1686))
+            assertTrue("Recenter did not zoom in: $groupCamera -> $recentered", recentered.zoom > groupCamera.zoom + 0.1)
             compose.onNodeWithTag("zoom_group_fab").assertIsNotSelected()
+            assertEquals(activityBefore, activityData(organizer))
         } finally {
+            peerAuth.currentUser?.let { runCatching { Tasks.await(it.delete(), 15, TimeUnit.SECONDS) } }
+            peerApp.delete()
             organizer.close()
         }
     }
@@ -449,9 +516,16 @@ class FirebaseActorSignInTest {
                 TimeUnit.SECONDS,
             )
             assertTrue(locations.isEmpty)
+            val beforeData = activityData(organizer)
+            val map = awaitActorMap()
+            val before = settledCamera(map)
             compose.onNodeWithTag("zoom_group_fab").assertIsNotSelected().performClick()
             waitForText("No group locations are available yet.")
             compose.onNodeWithTag("zoom_group_fab").assertIsNotSelected()
+            Thread.sleep(1_000)
+            val after = settledCamera(map)
+            assertTrue("Empty group changed camera: $before -> $after", before.sameCamera(after))
+            assertEquals(beforeData, activityData(organizer))
         } finally {
             organizer.close()
         }
@@ -766,6 +840,64 @@ class FirebaseActorSignInTest {
         node.config.getOrElse(SemanticsProperties.ContentDescription) { emptyList() }
     }
 
+    private fun awaitActorMap(): MapLibreMap {
+        val result = AtomicReference<MapLibreMap>()
+        compose.waitUntil(30_000) {
+            if (result.get() == null) {
+                requireNotNull(mapScenario).onActivity { activity ->
+                    findMapView(activity.window.decorView)?.getMapAsync { result.set(it) }
+                }
+            }
+            result.get() != null
+        }
+        return requireNotNull(result.get())
+    }
+
+    private fun findMapView(view: View): MapView? {
+        if (view is MapView) return view
+        if (view is ViewGroup) {
+            for (index in 0 until view.childCount) {
+                findMapView(view.getChildAt(index))?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun cameraSnapshot(map: MapLibreMap): ActorCameraSnapshot {
+        val result = AtomicReference<ActorCameraSnapshot>()
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            val camera = map.cameraPosition
+            val target = requireNotNull(camera.target)
+            result.set(ActorCameraSnapshot(target.latitude, target.longitude, camera.zoom, camera.bearing, camera.tilt, map.projection.visibleRegion.latLngBounds))
+        }
+        return requireNotNull(result.get())
+    }
+
+    private fun waitForCamera(map: MapLibreMap, condition: (ActorCameraSnapshot) -> Boolean) {
+        compose.waitUntil(30_000) { condition(cameraSnapshot(map)) }
+    }
+
+    private fun settledCamera(map: MapLibreMap): ActorCameraSnapshot {
+        var previous = cameraSnapshot(map)
+        var unchanged = 0
+        repeat(40) {
+            Thread.sleep(100)
+            val current = cameraSnapshot(map)
+            unchanged = if (current.sameCamera(previous)) unchanged + 1 else 0
+            if (unchanged >= 5) return current
+            previous = current
+        }
+        throw AssertionError("Map camera did not settle: $previous")
+    }
+
+    private fun activityData(organizer: OrganizerFixture): Pair<Map<String, Any?>?, Map<String, Map<String, Any?>?>> {
+        val activity = organizer.store.collection("activities").document(organizer.activityId)
+        val data = Tasks.await(activity.get(), 15, TimeUnit.SECONDS).data
+        val members = Tasks.await(activity.collection("participants").get(), 15, TimeUnit.SECONDS)
+            .documents.associate { it.id to it.data }
+        return data to members
+    }
+
     private fun waitForText(text: String) {
         try {
             compose.waitUntil(30_000) {
@@ -807,7 +939,8 @@ class FirebaseActorSignInTest {
     }.getOrDefault(false)
 
     private fun encode(value: String): String = Base64.encodeToString(
-        value.toByteArray(Charsets.UTF_8), Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP,
+        value.toByteArray(Charsets.UTF_8),
+        Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP,
     )
 
     private fun fixture(operation: String, vararg values: Pair<String, Any?>): Map<*, *> {
@@ -965,6 +1098,23 @@ class FirebaseActorSignInTest {
 
 private const val ACTOR_BROADCAST_POLL_INTERVAL_MS = 100L
 
+private data class ActorCameraSnapshot(
+    val latitude: Double,
+    val longitude: Double,
+    val zoom: Double,
+    val bearing: Double,
+    val tilt: Double,
+    val bounds: LatLngBounds,
+) {
+    fun contains(latitude: Double, longitude: Double): Boolean = bounds.contains(LatLng(latitude, longitude))
+    fun near(latitude: Double, longitude: Double): Boolean = abs(this.latitude - latitude) < 0.0001 && abs(this.longitude - longitude) < 0.0001
+    fun sameCamera(other: ActorCameraSnapshot): Boolean = abs(latitude - other.latitude) < 0.000001 &&
+        abs(longitude - other.longitude) < 0.000001 &&
+        abs(zoom - other.zoom) < 0.000001 &&
+        abs(bearing - other.bearing) < 0.000001 &&
+        abs(tilt - other.tilt) < 0.000001
+}
+
 private data class OrganizerFixture(
     val app: FirebaseApp,
     val auth: FirebaseAuth,
@@ -994,10 +1144,12 @@ class ActorLocationClient : LocationClient {
     }
 
     fun emit(latitude: Double, longitude: Double) {
-        callback?.invoke(Location("actor").also {
-            it.latitude = latitude
-            it.longitude = longitude
-        })
+        callback?.invoke(
+            Location("actor").also {
+                it.latitude = latitude
+                it.longitude = longitude
+            },
+        )
     }
 }
 
