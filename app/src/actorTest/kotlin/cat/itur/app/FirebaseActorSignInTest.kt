@@ -834,11 +834,12 @@ class FirebaseActorSignInTest {
             )
             mapView.getMapAsync { map ->
                 val camera = map.cameraPosition
+                val target = requireNotNull(camera.target)
                 val bounds = map.projection.visibleRegion.latLngBounds
                 result.set(
                     CameraObservation(
-                        latitude = camera.target.latitude,
-                        longitude = camera.target.longitude,
+                        latitude = target.latitude,
+                        longitude = target.longitude,
                         zoom = camera.zoom,
                         visiblePoints = points.map { (latitude, longitude) ->
                             bounds.contains(LatLng(latitude, longitude))
