@@ -21,11 +21,12 @@ if (-not $env:ITUR_RESOURCE_LOCK) {
     throw 'ITUR_RESOURCE_LOCK is required to run connected Android tests.'
 }
 
+$nodeRelativePath = '.tooling\node-v24.21.0-win-x64\node.exe'
 $workspace = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
-while (-not (Test-Path (Join-Path $workspace '.tooling'))) {
+while (-not (Test-Path (Join-Path $workspace $nodeRelativePath) -PathType Leaf)) {
     $parent = Split-Path $workspace -Parent
     if ($parent -eq $workspace) {
-        throw 'Could not locate the workspace tooling directory.'
+        throw 'Could not locate the workspace portable Node executable.'
     }
     $workspace = $parent
 }
@@ -42,7 +43,7 @@ if (-not (Test-Path (Join-Path $AdminPath 'functions\lib\index.js'))) {
 if (-not (Test-Path (Join-Path $AdminPath 'actor-fixtures\node_modules\firebase-admin'))) {
     throw 'Install the pinned actor fixture dependencies before running the actor suite.'
 }
-$node = Join-Path $workspace '.tooling\node-v24.21.0-win-x64\node.exe'
+$node = Join-Path $workspace $nodeRelativePath
 $env:PATH = "$(Split-Path $node);$env:PATH"
 $firebase = Join-Path $AdminPath 'node_modules\firebase-tools\lib\bin\firebase.js'
 $firebaseJavaHome = Join-Path $workspace '.tooling\jdk21\jdk-21.0.12.1+1'
