@@ -43,10 +43,11 @@ internal fun LocationReportNotice(
     presentation: MapPresentation,
     modifier: Modifier = Modifier,
 ) {
-    val ongoing = presentation.uiState as? Ongoing ?: return
+    val ongoing = presentation.uiState as? Ongoing
     val recovery by viewModel.locationReportRecovery.collectAsStateWithLifecycle()
-    val failure = recovery ?: return
-    if (ongoing.activity.id != failure.report.activityId || presentation.currentUser?.id != failure.report.userId) return
+    val failure = recovery?.takeIf {
+        ongoing?.activity?.id == it.report.activityId && presentation.currentUser?.id == it.report.userId
+    } ?: return
     Surface(
         modifier = modifier.testTag("location_report_recovery"),
         shape = MaterialTheme.shapes.medium,
