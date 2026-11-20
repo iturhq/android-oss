@@ -24,7 +24,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
-internal val LocalBroadcastPollIntervalMillis = staticCompositionLocalOf { BROADCAST_POLL_INTERVAL_MS }
+/** Test harnesses may shorten this interval; production callers retain the default. */
+val LocalBroadcastPollIntervalMillis = staticCompositionLocalOf { BROADCAST_POLL_INTERVAL_MS }
 
 @Composable
 internal fun MapScreenEffects(

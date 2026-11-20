@@ -15,6 +15,7 @@ import cat.itur.app.core.model.Location
 import cat.itur.app.core.model.ParticipantLocation
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.GeoPoint
 import dagger.Lazy
 import kotlinx.coroutines.Dispatchers
@@ -89,11 +90,7 @@ constructor(
         dtoList: List<ParticipantLocationDTO>,
     ): List<ParticipantLocation> {
         val userIds = dtoList.map { UserId(it.userId) }.distinct()
-        val namesById = if (userIds.isEmpty()) {
-            emptyMap()
-        } else {
-            userRepository.getAll(userIds).associateBy { it.id }
-        }
+        val namesById = resolveVisibleUsers(userIds)
 
         return dtoList.map {
             val userId = UserId(it.userId)
@@ -115,6 +112,18 @@ constructor(
                 ),
                 recordedAt = it.updatedOn.toDate(),
             )
+        }
+    }
+
+    private suspend fun resolveVisibleUsers(userIds: List<UserId>) = if (userIds.isEmpty()) {
+        emptyMap()
+    } else {
+        try {
+            userRepository.getAll(userIds).associateBy { it.id }
+        } catch (failure: FirebaseFirestoreException) {
+            if (failure.code != FirebaseFirestoreException.Code.PERMISSION_DENIED) throw failure
+            Log.d("FirestoreLocationRepo", "Participant profiles are private; rendering location roles without names")
+            emptyMap()
         }
     }
 

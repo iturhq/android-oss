@@ -79,16 +79,31 @@ private fun neutralPointerDrawable(role: PointerRole, signal: ParticipantSignal?
 internal fun MapLibreViewInput.accessibilityDescription(
     nowMillis: Long,
     thresholds: LocationRecencyThresholds = LocationRecencyThresholds(),
-): String = participantLocations.joinToString("; ", prefix = "Participant locations. ") { location ->
-    val role = when (location.userId) {
-        currentUserId -> "self"
-        organizerId -> "organiser"
-        else -> "participant"
+): String {
+    val descriptions = buildList {
+        if (currentLocation != null) {
+            val selfState = pointerPresentation(
+                role = PointerRole.SELF,
+                signal = currentUserId?.let(participantSignals::get),
+                directional = true,
+            ).statusLabel
+            add("You, self, $selfState")
+        }
+        participantLocations
+            .filterNot { currentLocation != null && it.userId == currentUserId }
+            .forEach { location ->
+                val role = when (location.userId) {
+                    currentUserId -> "self"
+                    organizerId -> "organiser"
+                    else -> "participant"
+                }
+                val state = pointerPresentation(
+                    PointerRole.OTHER,
+                    participantSignals[location.userId],
+                    directional = true,
+                ).statusLabel
+                add("${location.userName}, $role, $state, ${location.accessibleAge(nowMillis, thresholds)}")
+            }
     }
-    val state = pointerPresentation(
-        PointerRole.OTHER,
-        participantSignals[location.userId],
-        directional = true,
-    ).statusLabel
-    "${location.userName}, $role, $state, ${location.accessibleAge(nowMillis, thresholds)}"
+    return descriptions.joinToString("; ", prefix = "Participant locations. ")
 }

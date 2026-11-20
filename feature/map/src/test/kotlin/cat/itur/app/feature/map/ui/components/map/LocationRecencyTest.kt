@@ -10,6 +10,7 @@ import cat.itur.app.core.domain.id.UserId
 import cat.itur.app.core.model.Location
 import cat.itur.app.core.model.ParticipantLocation
 import cat.itur.app.core.model.ParticipantSignal
+import io.mockk.mockk
 import java.util.Date
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -20,6 +21,10 @@ class LocationRecencyTest {
     fun `accessibility text announces name role and participant signal`() {
         val now = 50_000L
         val participant = location(now)
+        val organizer = participant.copy(
+            userId = UserId("organizer"),
+            userName = "Organizer",
+        )
 
         val description = MapLibreViewInput(
             styleUrl = "https://example.invalid/style.json",
@@ -27,16 +32,19 @@ class LocationRecencyTest {
             activityId = participant.activityId,
             locationPermissionGranted = true,
             currentUserId = participant.userId,
-            organizerId = null,
-            participantLocations = listOf(participant),
+            organizerId = organizer.userId,
+            currentLocation = mockk(relaxed = true),
+            participantLocations = listOf(participant, organizer),
             participantSignals = mapOf(participant.userId to ParticipantSignal.NEEDS_HELP),
         ).accessibilityDescription(
             nowMillis = now,
         )
 
-        assertTrue(description.contains(participant.userName))
         assertTrue(description.contains("self"))
         assertTrue(description.contains("needs-help"))
+        assertTrue(description.contains(organizer.userName))
+        assertTrue(description.contains("organiser"))
+        assertEquals(1, "self".toRegex().findAll(description).count())
     }
 
     private val now = 100_000L

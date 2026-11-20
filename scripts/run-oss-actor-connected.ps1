@@ -30,7 +30,7 @@ while (-not (Test-Path (Join-Path $workspace '.tooling'))) {
     $workspace = $parent
 }
 $fixtureRevision = (& git -C $AdminPath rev-parse HEAD).Trim()
-if ($LASTEXITCODE -ne 0 -or $fixtureRevision -ne '1e98371a4daa1b2297901d640fbcc5b3342b29bb') {
+if ($LASTEXITCODE -ne 0 -or $fixtureRevision -ne 'b543e16c8460f7b98e84f91fa4b765bfa4c62a74') {
     throw 'Admin fixture must be an isolated checkout at the pinned revision.'
 }
 if (& git -C $AdminPath status --porcelain --untracked-files=no) {

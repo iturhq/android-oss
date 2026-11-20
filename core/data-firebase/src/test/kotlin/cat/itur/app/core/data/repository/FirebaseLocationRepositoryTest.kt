@@ -15,6 +15,7 @@ import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.EventListener
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.GeoPoint
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.Query
@@ -146,6 +147,30 @@ class FirebaseLocationRepositoryTest {
         assertNull(result[0].location.verticalAccuracyMeters)
         assertNull(result[0].location.speedAccuracyMetersPerSecond)
         assertNull(result[0].location.bearingAccuracyDegrees)
+    }
+
+    @Test
+    fun `GIVEN participant profiles are private WHEN getting locations THEN role markers still load`() = runBlocking {
+        val query = mockk<Query>()
+        every { locationsCollection.whereEqualTo("activityId", ACTIVITY_ID.value) } returns query
+        val dto = ParticipantLocationDTO(
+            activityId = ACTIVITY_ID.value,
+            userId = USER_ID.value,
+            location = GeoPoint(51.4, -0.2),
+        )
+        val querySnapshot = mockk<QuerySnapshot> {
+            every { toObjects(ParticipantLocationDTO::class.java) } returns listOf(dto)
+        }
+        every { query.get() } returns successfulTask(querySnapshot)
+        coEvery { userRepository.getAll(listOf(USER_ID)) } throws FirebaseFirestoreException(
+            "private profile",
+            FirebaseFirestoreException.Code.PERMISSION_DENIED,
+        )
+
+        val result = repository.getForActivity(ACTIVITY_ID)
+
+        assertEquals(USER_ID, result.single().userId)
+        assertEquals("<Not available>", result.single().userName)
     }
 
     @Test

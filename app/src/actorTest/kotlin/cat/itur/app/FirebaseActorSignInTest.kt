@@ -12,11 +12,16 @@ import android.os.Build
 import android.os.Bundle
 import android.util.Base64
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -33,7 +38,6 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
-import androidx.lifecycle.ViewModelProvider
 import cat.itur.app.core.auth.repository.GoogleCredentialSource
 import cat.itur.app.core.auth.config.GoogleSignInConfig
 import cat.itur.app.core.auth.health.FirebaseAuthBackendHealthCheck
@@ -59,8 +63,8 @@ import cat.itur.app.core.domain.id.IturActivityId
 import cat.itur.app.core.domain.id.url
 import cat.itur.app.core.ui.theme.IturTheme
 import cat.itur.app.feature.map.HiltTestActivity
+import cat.itur.app.feature.map.ui.LocalBroadcastPollIntervalMillis
 import cat.itur.app.feature.map.ui.MapScreen
-import cat.itur.app.feature.map.ui.MapViewModel
 import com.google.android.gms.tasks.Tasks
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.auth.FirebaseAuth
@@ -89,7 +93,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import kotlin.concurrent.thread
-import kotlinx.coroutines.runBlocking
 
 /** The chooser is controlled; the app, Firebase repository and Auth emulator remain real. */
 @HiltAndroidTest
@@ -154,7 +157,6 @@ class FirebaseActorSignInTest {
     @get:Rule(order = 2) val compose = createEmptyComposeRule()
     private var scenario: ActivityScenario<MainActivity>? = null
     private var mapScenario: ActivityScenario<HiltTestActivity>? = null
-    private var actorViewModel: MapViewModel? = null
     private lateinit var fixtureControlApp: FirebaseApp
     private lateinit var fixtureFunctions: FirebaseFunctions
 
@@ -342,7 +344,6 @@ class FirebaseActorSignInTest {
         val providerRequestsBeforeDeniedScreen = controlledLocation.requestCount.get()
         mapScenario = ActivityScenario.launch(HiltTestActivity::class.java)
         requireNotNull(mapScenario).onActivity { activity ->
-            actorViewModel = ViewModelProvider(activity)[MapViewModel::class.java]
             activity.setContent {
                 IturTheme {
                     MapScreen(
@@ -374,24 +375,44 @@ class FirebaseActorSignInTest {
     @Test
     fun controlledLocationIsSharedThroughTheRealFirebaseRepository() {
         grantLocationPermissions()
-        val activity = signInAndStartActivity()
-        compose.waitUntil(15_000) { controlledLocation.requestCount.get() > 0 }
-
-        controlledLocation.emit(41.3874, 2.1686)
-
-        val userId = requireNotNull(FirebaseAuth.getInstance().currentUser).uid
-        val locations = FirebaseFirestore.getInstance().collection("locations")
-        compose.waitUntil(15_000) {
-            val matches = Tasks.await(
-                locations.whereEqualTo("activityId", activity.id)
-                    .whereEqualTo("userId", userId)
-                    .get(),
-                15,
-                TimeUnit.SECONDS,
+        val organizer = createOrganizerActivity()
+        try {
+            launchQrActor(IturActivityId(organizer.activityId).url)
+            waitForOutcome("hail_organiser_fab")
+            fixture(
+                "seedLocation",
+                "activityId" to organizer.activityId,
+                "userId" to requireNotNull(organizer.auth.currentUser).uid,
+                "latitude" to 41.3920,
+                "longitude" to 2.1649,
             )
-            matches.size() == 1
+            compose.waitUntil(15_000) { controlledLocation.requestCount.get() > 0 }
+
+            controlledLocation.emit(41.3874, 2.1686)
+
+            val userId = requireNotNull(FirebaseAuth.getInstance().currentUser).uid
+            val locations = FirebaseFirestore.getInstance().collection("locations")
+            compose.waitUntil(15_000) {
+                val matches = Tasks.await(
+                    locations.whereEqualTo("activityId", organizer.activityId).get(),
+                    15,
+                    TimeUnit.SECONDS,
+                )
+                matches.size() == 2 && matches.documents.any { it.getString("userId") == userId }
+            }
+            waitFor("recenter_fab")
+            compose.waitUntil(15_000) {
+                mapAccessibilityDescriptions().isNotEmpty()
+            }
+            val descriptions = mapAccessibilityDescriptions().joinToString("; ")
+            assertTrue("Expected self marker role in: $descriptions", "self" in descriptions)
+            assertTrue("Expected organiser marker role in: $descriptions", "organiser" in descriptions)
+            compose.onNodeWithTag("zoom_group_fab").performClick().assertIsSelected()
+            compose.onNodeWithTag("recenter_fab").performClick().assertIsSelected()
+            compose.onNodeWithTag("zoom_group_fab").assertIsNotSelected()
+        } finally {
+            organizer.close()
         }
-        waitFor("recenter_fab")
     }
 
     @Test
@@ -403,7 +424,6 @@ class FirebaseActorSignInTest {
         val providerRequestsBeforeFailure = controlledLocation.requestCount.get()
         mapScenario = ActivityScenario.launch(HiltTestActivity::class.java)
         requireNotNull(mapScenario).onActivity { activity ->
-            actorViewModel = ViewModelProvider(activity)[MapViewModel::class.java]
             activity.setContent { IturTheme { MapScreen() } }
         }
 
@@ -415,7 +435,7 @@ class FirebaseActorSignInTest {
     }
 
     @Test
-    fun absentGroupAndSelfLocationsKeepGroupTrackingUsable() {
+    fun absentGroupLocationsKeepGroupTrackingUsable() {
         val organizer = createOrganizerActivity()
         try {
             launchQrActor(IturActivityId(organizer.activityId).url)
@@ -429,7 +449,24 @@ class FirebaseActorSignInTest {
                 TimeUnit.SECONDS,
             )
             assertTrue(locations.isEmpty)
-            compose.onNodeWithTag("zoom_group_fab").assertIsDisplayed()
+            compose.onNodeWithTag("zoom_group_fab").assertIsNotSelected().performClick()
+            waitForText("No group locations are available yet.")
+            compose.onNodeWithTag("zoom_group_fab").assertIsNotSelected()
+        } finally {
+            organizer.close()
+        }
+    }
+
+    @Test
+    fun absentSelfLocationKeepsRecenterDegraded() {
+        val organizer = createOrganizerActivity()
+        try {
+            launchQrActor(IturActivityId(organizer.activityId).url)
+            waitForOutcome("hail_organiser_fab")
+
+            compose.onNodeWithTag("recenter_fab").assertIsNotSelected().performClick()
+            waitForText("Your location is not available yet.")
+            compose.onNodeWithTag("recenter_fab").assertIsNotSelected()
         } finally {
             organizer.close()
         }
@@ -636,7 +673,6 @@ class FirebaseActorSignInTest {
             waitForOutcome("hail_organiser_fab")
 
             sendOperatorBroadcast(organizer.activityId, message)
-            runBlocking { requireNotNull(actorViewModel).pollBroadcastsOnce() }
 
             waitForText("Alert: $message")
         } finally {
@@ -661,7 +697,6 @@ class FirebaseActorSignInTest {
             waitForOutcome("hail_organiser_fab")
 
             sendOperatorBroadcast(organizer.activityId, message)
-            runBlocking { requireNotNull(actorViewModel).pollBroadcastsOnce() }
 
             waitForText("Alert: $message")
         } finally {
@@ -679,11 +714,9 @@ class FirebaseActorSignInTest {
             waitForOutcome("hail_organiser_fab")
             Tasks.await(firestore.disableNetwork(), 15, TimeUnit.SECONDS)
             sendOperatorBroadcast(organizer.activityId, message)
-            runBlocking { requireNotNull(actorViewModel).pollBroadcastsOnce() }
             assertTrue(compose.onAllNodesWithText("Alert: $message").fetchSemanticsNodes().isEmpty())
 
             Tasks.await(firestore.enableNetwork(), 15, TimeUnit.SECONDS)
-            runBlocking { requireNotNull(actorViewModel).pollBroadcastsOnce() }
 
             waitForText("Alert: $message")
         } finally {
@@ -706,7 +739,7 @@ class FirebaseActorSignInTest {
             compose.onNodeWithTag("stop_activity_fab").performClick()
             waitFor("join_activity_fab")
             Tasks.await(firestore.enableNetwork(), 15, TimeUnit.SECONDS)
-            runBlocking { requireNotNull(actorViewModel).pollBroadcastsOnce() }
+            Thread.sleep(ACTOR_BROADCAST_POLL_INTERVAL_MS * 3)
 
             assertTrue(compose.onAllNodesWithText(message).fetchSemanticsNodes().isEmpty())
         } finally {
@@ -724,6 +757,13 @@ class FirebaseActorSignInTest {
             runCatching { compose.onRoot(useUnmergedTree = true).printToLog("ActorE2E-$tag") }
             throw failure
         }
+    }
+
+    private fun mapAccessibilityDescriptions(): List<String> = compose.onAllNodes(
+        hasContentDescription("Participant locations.", substring = true),
+        useUnmergedTree = true,
+    ).fetchSemanticsNodes().flatMap { node ->
+        node.config.getOrElse(SemanticsProperties.ContentDescription) { emptyList() }
     }
 
     private fun waitForText(text: String) {
@@ -900,17 +940,18 @@ class FirebaseActorSignInTest {
         scenario = null
         mapScenario = ActivityScenario.launch(HiltTestActivity::class.java)
         requireNotNull(mapScenario).onActivity { activity ->
-            actorViewModel = ViewModelProvider(activity)[MapViewModel::class.java]
             activity.setContent {
-                IturTheme {
-                    MapScreen(qrScanSheet = { _, onScan ->
-                        Button(
-                            onClick = { onScan(code) },
-                            modifier = Modifier.testTag("actor_emit_qr"),
-                        ) {
-                            Text("Scan fixture QR")
-                        }
-                    })
+                CompositionLocalProvider(LocalBroadcastPollIntervalMillis provides ACTOR_BROADCAST_POLL_INTERVAL_MS) {
+                    IturTheme {
+                        MapScreen(qrScanSheet = { _, onScan ->
+                            Button(
+                                onClick = { onScan(code) },
+                                modifier = Modifier.testTag("actor_emit_qr"),
+                            ) {
+                                Text("Scan fixture QR")
+                            }
+                        })
+                    }
                 }
             }
         }
@@ -921,6 +962,8 @@ class FirebaseActorSignInTest {
         compose.onNodeWithTag("actor_emit_qr").performClick()
     }
 }
+
+private const val ACTOR_BROADCAST_POLL_INTERVAL_MS = 100L
 
 private data class OrganizerFixture(
     val app: FirebaseApp,

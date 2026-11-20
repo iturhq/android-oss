@@ -311,7 +311,7 @@ private fun OngoingControls(
                 }
             },
             onQrRequested = { interaction.showQrDisplaySheet = true },
-            onTrackUserRequested = { toggleUserTracking(interaction) },
+            onTrackUserRequested = { toggleUserTracking(presentation, interaction) },
             onTrackGroupRequested = { toggleGroupTracking(presentation, interaction) },
             onOrientationToggleRequested = {
                 interaction.isDirectionOfTravel = !interaction.isDirectionOfTravel
@@ -338,7 +338,11 @@ private fun OngoingControls(
     )
 }
 
-private fun toggleUserTracking(interaction: MapInteractionState) {
+private fun toggleUserTracking(presentation: MapPresentation, interaction: MapInteractionState) {
+    if (presentation.lastLocation == null) {
+        interaction.localMessage = "Your location is not available yet."
+        return
+    }
     Log.d("MapScreen", "Toggled continuous user tracking")
     interaction.toggleCameraTracking(CameraTrackingMode.USER)
 }
