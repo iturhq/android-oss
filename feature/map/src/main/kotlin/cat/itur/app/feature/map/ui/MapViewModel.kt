@@ -109,6 +109,8 @@ constructor(
     // The current activity.
     private val _ongoingActivityId = MutableStateFlow<IturActivityId?>(null)
     val ongoingActivityId: StateFlow<IturActivityId?> = _ongoingActivityId.asStateFlow()
+    private val mutableLocationReportRecovery = MutableStateFlow<LocationReportRecovery?>(null)
+    internal val locationReportRecovery = mutableLocationReportRecovery.asStateFlow()
 
     // The current activity's organiser ID.
     private val _organizerId = MutableStateFlow<UserId?>(null)
@@ -766,6 +768,7 @@ constructor(
             _ongoingActivityId.value?.let { activityId ->
                 val previousState = _uiState.value
                 try {
+                    mutableLocationReportRecovery.value = null
                     locationReports.invalidateAndJoin()
                     currentUser.value?.let {
                         if (_organizerId.value == it.id) {
@@ -816,6 +819,7 @@ constructor(
 
     fun triggerIdleState(message: String? = null) {
         locationReports.invalidate()
+        mutableLocationReportRecovery.value = null
         _ongoingActivityId.value = null
         _organizerId.value = null
         latestLocationSnapshot = emptyList()
@@ -872,7 +876,10 @@ constructor(
     private suspend fun triggerOngoingState(activity: IturActivity) {
         val generation = identityGeneration
         currentCoroutineContext().ensureActive()
-        if (_ongoingActivityId.value != activity.id) locationReports.invalidate()
+        if (_ongoingActivityId.value != activity.id) {
+            locationReports.invalidate()
+            mutableLocationReportRecovery.value = null
+        }
         // Keep a record of activity's organiser ID.
         _organizerId.value = activity.organizerId
         // Select the joined activity as the current one.
@@ -998,7 +1005,6 @@ constructor(
     private fun handleLocationUpdateFailure(
         cause: Exception,
         report: QueuedLocationReport,
-        previousState: MapUiState,
     ) {
         Log.e(
             "MapViewModel",
@@ -1006,55 +1012,57 @@ constructor(
             cause,
         )
         reportBackendFailure(cause)
-        _uiState.value = MapUiState.RecoverableError(
-            message = "Location sharing is temporarily unavailable.",
+        mutableLocationReportRecovery.value = LocationReportRecovery(
+            report = report,
             onRetry = {
                 locationReports.enqueue(
                     report.copy(measurement = locationsRepository.newReportMeasurement()),
                 )
             },
-            onCancel = { _uiState.value = previousState },
         )
     }
 
     private suspend fun writeLocationReport(report: QueuedLocationReport) {
-        val previousState = _uiState.value
-        try {
+        val failure = try {
             locationsRepository.updateForParticipant(
                 report.userId,
                 report.activityId,
                 report.location,
                 report.measurement,
             )
-            currentCoroutineContext().ensureActive()
-            report.measurement.complete(LocationReportOutcome.SUCCESS)
+            null
         } catch (e: CancellationException) {
             report.measurement.complete(LocationReportOutcome.CANCELLED)
             throw e
         } catch (e: Exception) {
-            publishLocationWriteFailure(e, report, previousState)
+            e
         }
-    }
-
-    private suspend fun publishLocationWriteFailure(
-        failure: Exception,
-        report: QueuedLocationReport,
-        previousState: MapUiState,
-    ) {
         val outcome = try {
-            withContext(Dispatchers.Main.immediate) {
-                if (_currentUser.value?.id == report.userId && _ongoingActivityId.value == report.activityId) {
-                    handleLocationUpdateFailure(failure, report, previousState)
-                    LocationReportOutcome.FAILED
-                } else {
-                    LocationReportOutcome.CANCELLED
-                }
-            }
+            publishLocationWriteOutcome(report, failure)
         } catch (cancellation: CancellationException) {
             report.measurement.complete(LocationReportOutcome.CANCELLED)
             throw cancellation
         }
         report.measurement.complete(outcome)
+    }
+
+    private suspend fun publishLocationWriteOutcome(
+        report: QueuedLocationReport,
+        failure: Exception?,
+    ): LocationReportOutcome = withContext(Dispatchers.Main.immediate) {
+        currentCoroutineContext().ensureActive()
+        if (_currentUser.value?.id != report.userId || _ongoingActivityId.value != report.activityId) {
+            return@withContext LocationReportOutcome.CANCELLED
+        }
+        if (failure != null) {
+            handleLocationUpdateFailure(failure, report)
+            return@withContext LocationReportOutcome.FAILED
+        }
+        val failed = mutableLocationReportRecovery.value?.report
+        if (failed != null && failed.generation == report.generation && failed.sequence <= report.sequence) {
+            mutableLocationReportRecovery.value = null
+        }
+        LocationReportOutcome.SUCCESS
     }
 
     private fun startLocationReports() {
@@ -1134,6 +1142,7 @@ constructor(
      */
     fun stopLocationUpdates() {
         locationReports.stop()
+        mutableLocationReportRecovery.value = null
     }
 
     override fun onCleared() {
@@ -1209,6 +1218,11 @@ class SignInFailurePresentation(
     val retryable: Boolean
         get() = reason != SignInFailureReason.NOT_CONFIGURED
 }
+
+internal data class LocationReportRecovery(
+    val report: QueuedLocationReport,
+    val onRetry: () -> Unit,
+)
 
 data class BackendAvailabilityUiState(
     val failingServices: List<BackendService> = emptyList(),

@@ -149,7 +149,13 @@ private fun MapReadyContent(
             .windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
         MapStateControls(viewModel, environment, presentation, interaction)
-        if (!interaction.locationPermissionGranted) {
+        if (interaction.locationPermissionGranted) {
+            LocationReportNotice(
+                viewModel = viewModel,
+                presentation = presentation,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 80.dp, vertical = 16.dp),
+            )
+        } else {
             LocationPermissionNotice {
                 interaction.locationPermissionRequests++
             }

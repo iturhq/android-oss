@@ -14,6 +14,7 @@
     <string name="feature_map_checking">Comprobando…</string>
     <string name="feature_map_exit">Salir</string>
     <string name="feature_map_retry_now">Reintentar ahora</string>
+    <string name="feature_map_location_sharing_unavailable">No se puede compartir la ubicación temporalmente.</string>
     <string name="feature_map_graphics_guidance">Este dispositivo no ofrece la compatibilidad gráfica que necesita el mapa.</string>
     <string name="feature_map_graphics_message">Se requiere OpenGL ES 3.0 o posterior; este dispositivo indica la versión %1$s.</string>
     <string name="feature_map_location_permission_title">Se necesita permiso de ubicación</string>

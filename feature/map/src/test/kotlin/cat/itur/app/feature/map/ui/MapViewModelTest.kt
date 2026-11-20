@@ -56,8 +56,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.filterIsInstance
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -296,9 +294,11 @@ class MapViewModelTest {
     fun `external session loss cancels active and queued location writes without ending the activity`() = runTest {
         val reports = List(2) { RecordingLocationReportMeasurement() }
         val firstWriteEntered = CompletableDeferred<Unit>()
+        val releaseOldWrite = CompletableDeferred<Unit>()
         val locations = ControlledLocationRepository(ArrayDeque(reports)) {
             firstWriteEntered.complete(Unit)
-            CompletableDeferred<Unit>().await()
+            withContext(NonCancellable) { releaseOldWrite.await() }
+            error("old transport failed after identity loss")
         }
         val callback = slot<(android.location.Location) -> Unit>()
         every { locationClient.requestUpdates(any(), capture(callback)) } just Runs
@@ -321,6 +321,8 @@ class MapViewModelTest {
         vm.onExternalIdentityLoss()
         assertNull(vm.currentUser.value)
         assertNull(vm.ongoingActivityId.value)
+        assertNull(vm.locationReportRecovery.value)
+        releaseOldWrite.complete(Unit)
         withContext(Dispatchers.Default) {
             withTimeout(5_000L) { reports.forEach { it.completed.await() } }
         }
@@ -328,6 +330,7 @@ class MapViewModelTest {
         runCurrent()
 
         assertTrue(reports.all { it.outcome == LocationReportOutcome.CANCELLED })
+        assertNull(vm.locationReportRecovery.value)
         assertEquals(1, locations.updateCount.get())
         assertEquals(anonymous, vm.currentUser.value)
         assertEquals(activity, assertIs<DataResult.Success<IturActivity>>(activities.getActivity(activity.id)).data)
@@ -1374,6 +1377,40 @@ class MapViewModelTest {
     }
 
     @Test
+    fun `first location write failure keeps the activity ongoing and a successful retry clears recovery`() = runTest {
+        val reports = List(2) { RecordingLocationReportMeasurement() }
+        val attemptedLongitudes = ConcurrentLinkedQueue<Double>()
+        val locations = ControlledLocationRepository(ArrayDeque(reports)) {
+            attemptedLongitudes += it.longitude
+            if (attemptedLongitudes.size == 1) error("location exchange disconnected")
+        }
+        val callback = slot<(android.location.Location) -> Unit>()
+        every { locationClient.requestUpdates(any(), capture(callback)) } just Runs
+        val users = userRepo().also { it.signIn(context) }
+        val activity = TestFixtures.ongoingActivity
+        val vm = viewModel(activityRepo = activityRepo(activity), userRepo = users, locationRepo = locations)
+        vm.triggerOngoingState(activity.id, context)
+        vm.onLocationPermissionChanged(granted = true)
+
+        callback.captured(locationFix(2.16))
+        withContext(Dispatchers.Default) { withTimeout(5_000L) { reports[0].completed.await() } }
+
+        assertEquals(activity.id, assertIs<MapUiState.Ongoing>(vm.uiState.value).activity.id)
+        assertEquals(activity.id, vm.ongoingActivityId.value)
+        val recovery = assertNotNull(vm.locationReportRecovery.value)
+        assertEquals(activity.id, recovery.report.activityId)
+        assertEquals(LocationReportOutcome.FAILED, reports[0].outcome)
+
+        recovery.onRetry()
+        withContext(Dispatchers.Default) { withTimeout(5_000L) { reports[1].completed.await() } }
+
+        assertEquals(LocationReportOutcome.SUCCESS, reports[1].outcome)
+        assertEquals(listOf(2.16, 2.16), attemptedLongitudes.toList())
+        assertNull(vm.locationReportRecovery.value)
+        assertEquals(activity.id, assertIs<MapUiState.Ongoing>(vm.uiState.value).activity.id)
+    }
+
+    @Test
     fun `GIVEN a failed location report WHEN its old session retry runs THEN it is cancelled`() = runTest {
         val allMeasurements = List(2) { RecordingLocationReportMeasurement() }
         val measurements = ArrayDeque(allMeasurements)
@@ -1393,12 +1430,10 @@ class MapViewModelTest {
 
         callback.captured(locationFix(2.16))
         withContext(Dispatchers.Default) { withTimeout(5_000L) { allMeasurements[0].completed.await() } }
-        val failedState = withContext(Dispatchers.Default) {
-            withTimeout(5_000L) {
-                vm.uiState.filterIsInstance<MapUiState.RecoverableError>().first()
-            }
-        }
+        val failedState = assertNotNull(vm.locationReportRecovery.value)
         vm.triggerIdleState()
+        assertNull(vm.locationReportRecovery.value)
+        vm.triggerOngoingState(TestFixtures.ONGOING_ACTIVITY_ID, context)
 
         failedState.onRetry()
         withContext(Dispatchers.Default) { withTimeout(5_000L) { allMeasurements[1].completed.await() } }
@@ -1406,6 +1441,8 @@ class MapViewModelTest {
         assertEquals(1, locationRepo.updateCount.get())
         assertEquals(LocationReportOutcome.FAILED, allMeasurements[0].outcome)
         assertEquals(LocationReportOutcome.CANCELLED, allMeasurements[1].outcome)
+        assertNull(vm.locationReportRecovery.value)
+        assertIs<MapUiState.Ongoing>(vm.uiState.value)
     }
 
     @Test
@@ -1430,9 +1467,10 @@ class MapViewModelTest {
 
         callback.captured(locationFix(2.16))
         withContext(Dispatchers.Default) { withTimeout(5_000L) { allMeasurements[0].completed.await() } }
-        val failedState = assertIs<MapUiState.RecoverableError>(vm.uiState.value)
+        val failedState = assertNotNull(vm.locationReportRecovery.value)
         callback.captured(locationFix(2.18))
         withContext(Dispatchers.Default) { withTimeout(5_000L) { allMeasurements[1].completed.await() } }
+        assertNull(vm.locationReportRecovery.value)
 
         failedState.onRetry()
         withContext(Dispatchers.Default) { withTimeout(5_000L) { allMeasurements[2].completed.await() } }
@@ -1442,6 +1480,43 @@ class MapViewModelTest {
         assertEquals(LocationReportOutcome.FAILED, allMeasurements[0].outcome)
         assertEquals(LocationReportOutcome.SUCCESS, allMeasurements[1].outcome)
         assertEquals(LocationReportOutcome.SUPERSEDED, allMeasurements[2].outcome)
+    }
+
+    @Test
+    fun `a successful retired writer cannot clear failure for the same activity in a new session`() = runTest {
+        val reports = List(2) { RecordingLocationReportMeasurement() }
+        val oldWriteEntered = CompletableDeferred<Unit>()
+        val releaseOldWrite = CompletableDeferred<Unit>()
+        val locations = ControlledLocationRepository(ArrayDeque(reports)) {
+            if (it.longitude == 2.16) {
+                oldWriteEntered.complete(Unit)
+                withContext(NonCancellable) { releaseOldWrite.await() }
+            } else {
+                error("replacement report failed")
+            }
+        }
+        val callback = slot<(android.location.Location) -> Unit>()
+        every { locationClient.requestUpdates(any(), capture(callback)) } just Runs
+        val users = userRepo().also { it.signIn(context) }
+        val activity = TestFixtures.ongoingActivity
+        val vm = viewModel(activityRepo = activityRepo(activity), userRepo = users, locationRepo = locations)
+        vm.triggerOngoingState(activity.id, context)
+        vm.onLocationPermissionChanged(granted = true)
+        callback.captured(locationFix(2.16))
+        withContext(Dispatchers.Default) { withTimeout(5_000L) { oldWriteEntered.await() } }
+
+        vm.triggerIdleState()
+        vm.triggerOngoingState(activity.id, context)
+        callback.captured(locationFix(2.18))
+        withContext(Dispatchers.Default) { withTimeout(5_000L) { reports[1].completed.await() } }
+        val replacementRecovery = assertNotNull(vm.locationReportRecovery.value)
+        releaseOldWrite.complete(Unit)
+        withContext(Dispatchers.Default) { withTimeout(5_000L) { reports[0].completed.await() } }
+
+        assertEquals(LocationReportOutcome.CANCELLED, reports[0].outcome)
+        assertEquals(LocationReportOutcome.FAILED, reports[1].outcome)
+        assertEquals(replacementRecovery, vm.locationReportRecovery.value)
+        assertEquals(activity.id, assertIs<MapUiState.Ongoing>(vm.uiState.value).activity.id)
     }
 
     @Test

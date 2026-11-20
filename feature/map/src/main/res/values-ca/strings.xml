@@ -14,6 +14,7 @@
     <string name="feature_map_checking">S’està comprovant…</string>
     <string name="feature_map_exit">Surt</string>
     <string name="feature_map_retry_now">Torna-ho a provar ara</string>
+    <string name="feature_map_location_sharing_unavailable">La compartició de la ubicació no està disponible temporalment.</string>
     <string name="feature_map_graphics_guidance">Aquest dispositiu no ofereix la compatibilitat gràfica que necessita el mapa.</string>
     <string name="feature_map_graphics_message">Cal OpenGL ES 3.0 o posterior; aquest dispositiu indica la versió %1$s.</string>
     <string name="feature_map_location_permission_title">Cal el permís d’ubicació</string>

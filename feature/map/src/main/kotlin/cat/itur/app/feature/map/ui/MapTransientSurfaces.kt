@@ -10,10 +10,25 @@ import android.content.Context
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import cat.itur.app.core.domain.id.IturActivityId
 import cat.itur.app.core.domain.id.IturActivityLink
 import cat.itur.app.feature.map.R
@@ -21,6 +36,38 @@ import cat.itur.app.feature.map.ui.MapUiState.Ongoing
 import cat.itur.app.feature.map.ui.components.help.HelpOverlay
 import cat.itur.app.feature.map.ui.components.help.LocalHelpAnchorRegistry
 import cat.itur.app.feature.map.ui.components.qrdisplay.QRDisplaySheet
+
+@Composable
+internal fun LocationReportNotice(
+    viewModel: MapViewModel,
+    presentation: MapPresentation,
+    modifier: Modifier = Modifier,
+) {
+    val ongoing = presentation.uiState as? Ongoing ?: return
+    val recovery by viewModel.locationReportRecovery.collectAsStateWithLifecycle()
+    val failure = recovery ?: return
+    if (ongoing.activity.id != failure.report.activityId || presentation.currentUser?.id != failure.report.userId) return
+    Surface(
+        modifier = modifier.testTag("location_report_recovery"),
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Text(
+                text = stringResource(R.string.feature_map_location_sharing_unavailable),
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                style = MaterialTheme.typography.bodySmall,
+            )
+            TextButton(
+                onClick = failure.onRetry,
+                modifier = Modifier.align(Alignment.End).testTag("location_report_retry"),
+            ) {
+                Text(stringResource(R.string.feature_map_retry_now))
+            }
+        }
+    }
+}
 
 @Composable
 internal fun MapTransientSurfaces(
