@@ -36,6 +36,7 @@ android {
     compileSdk = 36
 
     buildFeatures.buildConfig = true
+    buildFeatures.resValues = true
 
     defaultConfig {
         applicationId = "cat.itur.app.oss"
@@ -79,6 +80,11 @@ android {
     }
 
     flavorDimensions += "environment"
+    if (providers.gradleProperty("actorTest").orNull == "true") {
+        sourceSets.getByName("androidTest").kotlin.directories.add("src/actorTest/kotlin")
+        testOptions.execution = "ANDROIDX_TEST_ORCHESTRATOR"
+        defaultConfig.testInstrumentationRunnerArguments["clearPackageData"] = "true"
+    }
     productFlavors {
         create("prod") {
             dimension = "environment"
@@ -86,6 +92,13 @@ android {
         create("local") {
             dimension = "environment"
             applicationIdSuffix = ".local"
+            val actorTest = providers.gradleProperty("actorTest").orNull == "true"
+            val firebaseProject = if (actorTest) "demo-itur" else "itur-local"
+            resValue("string", "project_id", firebaseProject)
+            resValue("string", "google_storage_bucket", "$firebaseProject.appspot.com")
+            if (actorTest) {
+                testInstrumentationRunner = "cat.itur.app.ActorTestRunner"
+            }
         }
     }
 }
@@ -137,6 +150,14 @@ dependencies {
     androidTestImplementation(libs.androidx.test.rules)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.ui.test.junit4)
+    androidTestImplementation(libs.hilt.android.testing)
+    androidTestImplementation(libs.androidx.credentials)
+    androidTestImplementation(libs.google.googleid)
+    androidTestImplementation(platform(libs.firebase.bom))
+    androidTestImplementation(libs.firebase.auth)
+    androidTestImplementation(libs.firebase.firestore.ktx)
+    kspAndroidTest(libs.hilt.compiler)
+    androidTestUtil(libs.androidx.test.orchestrator)
 
     debugImplementation(libs.androidx.ui.tooling)
     debugImplementation(libs.androidx.ui.test.manifest)

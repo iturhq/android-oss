@@ -12,6 +12,7 @@ import androidx.core.content.edit
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
+import androidx.credentials.GetCredentialResponse
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
 import androidx.credentials.exceptions.GetCredentialUnsupportedException
@@ -45,16 +46,21 @@ import java.util.UUID
 import javax.inject.Inject
 import kotlin.coroutines.resume
 
-/**
- * A [cat.itur.app.core.data.repository.UserRepository] that uses Firebase Authentication.
- */
+/** The Android credential chooser is the external identity-provider boundary. */
+open class GoogleCredentialSource @Inject constructor() {
+    open suspend fun getCredential(context: Context, request: GetCredentialRequest): GetCredentialResponse =
+        CredentialManager.create(context).getCredential(context = context, request = request)
+}
+
+/** A [cat.itur.app.core.data.repository.UserRepository] that uses Firebase Authentication. */
 class FirebaseUserRepository @Inject constructor(
     private val firebaseAuth: FirebaseAuth,
     @ApplicationContext private val context: Context,
     private val googleSignInConfig: GoogleSignInConfig,
     private val backendHealthReporter: Lazy<BackendHealthReporter>,
+    private val credentialSource: GoogleCredentialSource,
 ) : UserRepository {
-    private var credentialManagerFactory: (Context) -> CredentialManager = CredentialManager::create
+    private var credentialManagerFactory: ((Context) -> CredentialManager)? = null
     private var securePreferencesFactory: (Context) -> SharedPreferences = { secureContext ->
         val masterKey = MasterKey.Builder(secureContext)
             .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
@@ -74,9 +80,16 @@ class FirebaseUserRepository @Inject constructor(
         context: Context,
         googleSignInConfig: GoogleSignInConfig,
         backendHealthReporter: Lazy<BackendHealthReporter>,
+    ) : this(firebaseAuth, context, googleSignInConfig, backendHealthReporter, GoogleCredentialSource())
+
+    internal constructor(
+        firebaseAuth: FirebaseAuth,
+        context: Context,
+        googleSignInConfig: GoogleSignInConfig,
+        backendHealthReporter: Lazy<BackendHealthReporter>,
         credentialManagerFactory: (Context) -> CredentialManager,
         securePreferencesFactory: ((Context) -> SharedPreferences)? = null,
-    ) : this(firebaseAuth, context, googleSignInConfig, backendHealthReporter) {
+    ) : this(firebaseAuth, context, googleSignInConfig, backendHealthReporter, GoogleCredentialSource()) {
         this.credentialManagerFactory = credentialManagerFactory
         securePreferencesFactory?.let { this.securePreferencesFactory = it }
     }
@@ -136,7 +149,6 @@ class FirebaseUserRepository @Inject constructor(
             backendHealthReporter.get().reportFirebaseAuthFailed(SignInFailureReason.NOT_CONFIGURED)
             return SignInResult.Failure(SignInFailureReason.NOT_CONFIGURED)
         }
-        val credentialManager = credentialManagerFactory(context)
         val googleIdOption = GetGoogleIdOption.Builder()
             .setFilterByAuthorizedAccounts(false)
             .setServerClientId(googleSignInConfig.webClientId)
@@ -146,8 +158,8 @@ class FirebaseUserRepository @Inject constructor(
             .build()
 
         return try {
-            val result =
-                credentialManager.getCredential(context = context, request = request)
+            val result = credentialManagerFactory?.invoke(context)?.getCredential(context = context, request = request)
+                ?: credentialSource.getCredential(context, request)
             val credential = result.credential
 
             if (credential is CustomCredential &&

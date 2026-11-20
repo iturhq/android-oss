@@ -8,6 +8,4 @@
     <string name="gcm_defaultSenderId" translatable="false">000000000000</string>
     <string name="default_web_client_id" translatable="false">000000000000-local.apps.googleusercontent.com</string>
     <string name="google_api_key" translatable="false">local-emulator-api-key</string>
-    <string name="google_storage_bucket" translatable="false">itur-local.appspot.com</string>
-    <string name="project_id" translatable="false">itur-local</string>
 </resources>
