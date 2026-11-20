@@ -5,6 +5,7 @@ param(
     [string]$EmulatorResource = 'android-connected-prod-emulators',
     [string]$AdminPath = (Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'admin-web'),
     [string]$TestClass = '',
+    [string]$RetainedArtifactDirectory = '',
     [int]$AuthPort = 42005,
     [int]$FirestorePort = 42006,
     [int]$FunctionsPort = 42007,
@@ -21,11 +22,12 @@ if (-not $env:ITUR_RESOURCE_LOCK) {
     throw 'ITUR_RESOURCE_LOCK is required to run connected Android tests.'
 }
 
+$nodeRelativePath = '.tooling\node-v24.21.0-win-x64\node.exe'
 $workspace = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
-while (-not (Test-Path (Join-Path $workspace '.tooling'))) {
+while (-not (Test-Path (Join-Path $workspace $nodeRelativePath) -PathType Leaf)) {
     $parent = Split-Path $workspace -Parent
     if ($parent -eq $workspace) {
-        throw 'Could not locate the workspace tooling directory.'
+        throw 'Could not locate the workspace portable Node executable.'
     }
     $workspace = $parent
 }
@@ -42,7 +44,7 @@ if (-not (Test-Path (Join-Path $AdminPath 'functions\lib\index.js'))) {
 if (-not (Test-Path (Join-Path $AdminPath 'actor-fixtures\node_modules\firebase-admin'))) {
     throw 'Install the pinned actor fixture dependencies before running the actor suite.'
 }
-$node = Join-Path $workspace '.tooling\node-v24.21.0-win-x64\node.exe'
+$node = Join-Path $workspace $nodeRelativePath
 $env:PATH = "$(Split-Path $node);$env:PATH"
 $firebase = Join-Path $AdminPath 'node_modules\firebase-tools\lib\bin\firebase.js'
 $firebaseJavaHome = Join-Path $workspace '.tooling\jdk21\jdk-21.0.12.1+1'
@@ -82,6 +84,33 @@ function Invoke-Native([string]$Command, [string[]]$Arguments) {
     } finally {
         $ErrorActionPreference = $previousErrorActionPreference
     }
+}
+
+function Retain-InstalledApk(
+    [string]$PackageName,
+    [string]$OutputName,
+    [string]$ExpectedApk
+) {
+    $packagePathOutput = (Invoke-Native 'adb' @('-s', $DeviceSerial, 'shell', 'pm', 'path', $PackageName))
+    if ($script:LastNativeExitCode -ne 0) { throw "Could not resolve installed package $PackageName." }
+    $packagePaths = @($packagePathOutput -split "`r?`n" | Where-Object { $_ -like 'package:*' })
+    if ($packagePaths.Count -ne 1) {
+        throw "Expected one installed APK for $PackageName; found $($packagePaths.Count)."
+    }
+
+    $devicePath = $packagePaths[0].Substring('package:'.Length).Trim()
+    $destination = Join-Path $RetainedArtifactDirectory $OutputName
+    Invoke-Native 'adb' @('-s', $DeviceSerial, 'pull', $devicePath, $destination)
+    if ($script:LastNativeExitCode -ne 0 -or -not (Test-Path -LiteralPath $destination -PathType Leaf)) {
+        throw "Could not retain the installed APK for $PackageName."
+    }
+
+    $installedHash = (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash
+    $expectedHash = (Get-FileHash -LiteralPath $ExpectedApk -Algorithm SHA256).Hash
+    if ($installedHash -ne $expectedHash) {
+        throw "Installed APK hash for $PackageName differs from the qualified build artifact."
+    }
+    Write-Output "Installed APK receipt: package=$PackageName; sha256=$installedHash; file=$destination"
 }
 
 function Stop-RunnerProcess([int]$ProcessId) {
@@ -258,8 +287,27 @@ try {
         if ($TestClass) {
             $gradleArguments += "-Pandroid.testInstrumentationRunnerArguments.class=$TestClass"
         }
+        if ($RetainedArtifactDirectory) {
+            $gradleArguments += '-Pandroid.injected.androidTest.leaveApksInstalledAfterRun=true'
+        }
         Invoke-Native '.\gradlew.bat' $gradleArguments
         if ($script:LastNativeExitCode -ne 0) { throw 'connectedLocalDebugAndroidTest failed.' }
+        if ($RetainedArtifactDirectory) {
+            New-Item -ItemType Directory -Path $RetainedArtifactDirectory -Force | Out-Null
+            try {
+                Retain-InstalledApk 'cat.itur.app.oss.local.debug' 'app-local-debug-installed.apk' `
+                    (Join-Path (Get-Location) 'app\build\outputs\apk\local\debug\app-local-debug.apk')
+                Retain-InstalledApk 'cat.itur.app.oss.local.debug.test' 'app-local-debug-androidTest-installed.apk' `
+                    (Join-Path (Get-Location) 'app\build\outputs\apk\androidTest\local\debug\app-local-debug-androidTest.apk')
+            } finally {
+                foreach ($packageName in @('cat.itur.app.oss.local.debug.test', 'cat.itur.app.oss.local.debug')) {
+                    Invoke-Native 'adb' @('-s', $DeviceSerial, 'uninstall', $packageName)
+                    if ($script:LastNativeExitCode -ne 0) {
+                        Write-Warning "Could not remove retained package $packageName from $DeviceSerial."
+                    }
+                }
+            }
+        }
     } finally {
         Pop-Location
     }

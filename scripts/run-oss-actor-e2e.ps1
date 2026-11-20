@@ -1,7 +1,8 @@
 param(
     [string]$DeviceSerial = 'emulator-5554',
     [Parameter(Mandatory=$true)][string]$AdminPath,
-    [string]$TestClass = 'cat.itur.app.FirebaseActorSignInTest'
+    [string]$TestClass = 'cat.itur.app.FirebaseActorSignInTest',
+    [string]$RetainedArtifactDirectory = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -13,14 +14,16 @@ $runnerArguments = @{
     EmulatorResource = 'android-connected-prod-emulators'
     AdminPath = $AdminPath
     TestClass = $TestClass
+    RetainedArtifactDirectory = $RetainedArtifactDirectory
 }
 
 # Every run uses fresh guest data without changing the shared Modern AVD.
 # Keep the canonical resource name and port so this registry shares its lock.
+$npmRelativePath = '.tooling\node-v24.21.0-win-x64\npm.cmd'
 $workspace = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
-while (-not (Test-Path (Join-Path $workspace '.tooling'))) {
+while (-not (Test-Path (Join-Path $workspace $npmRelativePath) -PathType Leaf)) {
     $parent = Split-Path $workspace -Parent
-    if ($parent -eq $workspace) { throw 'Could not locate workspace tooling.' }
+    if ($parent -eq $workspace) { throw 'Could not locate the workspace portable npm executable.' }
     $workspace = $parent
 }
 $taskAvdHome = Join-Path ([IO.Path]::GetTempPath()) ("itur-oss-avd-$([guid]::NewGuid().ToString('N'))")
@@ -33,8 +36,8 @@ $oldJavaHome = $env:JAVA_HOME
 $oldPath = $env:PATH
 try {
     $sdkRoot = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } elseif ($env:ANDROID_SDK_ROOT) { $env:ANDROID_SDK_ROOT } else { Join-Path $env:LOCALAPPDATA 'Android\Sdk' }
-    $nodeHome = Join-Path $workspace '.tooling\node-v24.21.0-win-x64'
-    $npm = Join-Path $nodeHome 'npm.cmd'
+    $nodeHome = Split-Path (Join-Path $workspace $npmRelativePath) -Parent
+    $npm = Join-Path $workspace $npmRelativePath
     $systemImage = Join-Path $sdkRoot 'system-images\android-36\google_apis_playstore\x86_64\system.img'
     foreach ($required in @(
         $npm,
