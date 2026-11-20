@@ -1,6 +1,7 @@
 param(
     [string]$DeviceSerial = 'emulator-5554',
-    [Parameter(Mandatory=$true)][string]$AdminPath
+    [Parameter(Mandatory=$true)][string]$AdminPath,
+    [string]$TestClass = 'cat.itur.app.FirebaseActorSignInTest'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -11,7 +12,7 @@ $runnerArguments = @{
     ExpectedApiLevel = '36'
     EmulatorResource = 'android-connected-prod-emulators'
     AdminPath = $AdminPath
-    TestClass = 'cat.itur.app.FirebaseActorSignInTest'
+    TestClass = $TestClass
 }
 
 # Every run uses fresh guest data without changing the shared Modern AVD.
