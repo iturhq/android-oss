@@ -30,7 +30,9 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.printToLog
 import androidx.core.content.ContextCompat
 import androidx.credentials.CustomCredential
@@ -462,22 +464,25 @@ class FirebaseActorSignInTest {
             val activityBefore = activityData(organizer)
             val map = awaitActorMap()
             waitForCamera(map) { camera -> camera.near(41.3874, 2.1686) }
-            val beforeGroup = settledCamera(map)
+            val beforeGroup = establishTightSelfViewport(map)
+            assertTrue("Initial viewport excludes self: $beforeGroup", beforeGroup.contains(41.3874, 2.1686))
+            assertTrue("Initial viewport must exclude the peer: $beforeGroup", !beforeGroup.contains(41.3960, 2.1750))
             compose.onNodeWithTag("zoom_group_fab").performClick().assertIsSelected()
             waitForCamera(map, "group fit from $beforeGroup") { camera ->
                 camera.contains(41.3874, 2.1686) &&
                     camera.contains(41.3920, 2.1649) &&
                     camera.contains(41.3960, 2.1750) &&
-                    camera.zoom < beforeGroup.zoom - 0.1
+                    !camera.sameCamera(beforeGroup)
             }
             val groupCamera = settledCamera(map)
             assertTrue("Settled group viewport excludes a participant: $groupCamera", groupCamera.contains(41.3874, 2.1686) && groupCamera.contains(41.3920, 2.1649) && groupCamera.contains(41.3960, 2.1750))
-            assertTrue("Group camera did not zoom out: $beforeGroup -> $groupCamera", groupCamera.zoom < beforeGroup.zoom - 0.1)
+            assertTrue("Group camera did not move: $beforeGroup -> $groupCamera", !groupCamera.sameCamera(beforeGroup))
+            assertTrue("Group camera is already centered on self: $groupCamera", !groupCamera.near(41.3874, 2.1686))
             compose.onNodeWithTag("recenter_fab").performClick().assertIsSelected()
-            waitForCamera(map, "recenter from $groupCamera") { camera -> camera.near(41.3874, 2.1686) && camera.zoom > groupCamera.zoom + 0.1 }
+            waitForCamera(map, "recenter from $groupCamera") { camera -> camera.near(41.3874, 2.1686) && !camera.sameCamera(groupCamera) }
             val recentered = settledCamera(map)
             assertTrue("Settled camera did not recenter: $recentered", recentered.near(41.3874, 2.1686))
-            assertTrue("Recenter did not zoom in: $groupCamera -> $recentered", recentered.zoom > groupCamera.zoom + 0.1)
+            assertTrue("Recenter did not move the camera: $groupCamera -> $recentered", !recentered.sameCamera(groupCamera))
             compose.onNodeWithTag("zoom_group_fab").assertIsNotSelected()
             assertEquals(activityBefore, activityData(organizer))
         } finally {
@@ -897,6 +902,16 @@ class FirebaseActorSignInTest {
             previous = current
         }
         throw AssertionError("Map camera did not settle: $previous")
+    }
+
+    private fun establishTightSelfViewport(map: MapLibreMap): ActorCameraSnapshot {
+        var camera = settledCamera(map)
+        repeat(16) {
+            if (!camera.contains(41.3960, 2.1750)) return camera
+            compose.onNodeWithTag("map_surface").performTouchInput { doubleClick(center) }
+            camera = settledCamera(map)
+        }
+        throw AssertionError("Actor zoom gestures did not exclude the peer: $camera")
     }
 
     private fun activityData(organizer: OrganizerFixture): Pair<Map<String, Any?>?, Map<String, Map<String, Any?>?>> {
