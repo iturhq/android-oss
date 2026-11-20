@@ -446,9 +446,14 @@ class FirebaseActorSignInTest {
                 matches.size() == 3 && matches.documents.any { it.getString("userId") == userId }
             }
             waitFor("recenter_fab")
-            compose.waitUntil(15_000) {
-                val text = mapAccessibilityDescriptions().joinToString("; ")
-                "self" in text && "organiser" in text && "participant" in text
+            try {
+                // Membership refresh runs every 15 seconds; allow multiple real refreshes.
+                compose.waitUntil(45_000) {
+                    val text = mapAccessibilityDescriptions().joinToString("; ")
+                    "self" in text && "organiser" in text && "participant" in text
+                }
+            } catch (failure: androidx.compose.ui.test.ComposeTimeoutException) {
+                throw AssertionError("Expected all map roles, observed ${mapAccessibilityDescriptions()}", failure)
             }
             val descriptions = mapAccessibilityDescriptions().joinToString("; ")
             assertTrue("Expected self marker role in: $descriptions", "self" in descriptions)
