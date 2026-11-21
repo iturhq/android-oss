@@ -124,11 +124,11 @@ internal fun MapScreenCoordinator(
     modifier: Modifier,
     viewModel: MapViewModel,
     locationPermissionCustomization: LocationPermissionCustomization,
-    openGlEsSupportCheck: (Context) -> OpenGlEsSupport,
+    displayOptions: MapDisplayOptions,
     qrCustomization: QrCustomization,
 ) {
     val environment = RememberMapEnvironment(
-        openGlEsSupportCheck,
+        displayOptions.openGlEsSupportCheck,
         modifier,
         locationPermissionCustomization.request,
     )
@@ -144,7 +144,11 @@ internal fun MapScreenCoordinator(
     CompositionLocalProvider(LocalHelpAnchorRegistry provides helpAnchorRegistry) {
         MapScaffold(viewModel, environment, presentation, interaction, snackbarHostState)
         MapTransientSurfaces(viewModel, environment, presentation, interaction, qrCustomization)
-        if (presentation.failingServiceNames.isNotEmpty()) {
+        if (shouldShowBackendUnavailableDialog(
+                displayOptions.showBackendUnavailableDialog,
+                presentation.failingServiceNames,
+            )
+        ) {
             BackendUnavailableDialog(
                 failingServiceNames = presentation.failingServiceNames,
                 countdown = presentation.backendRetryCountdown,
@@ -154,6 +158,9 @@ internal fun MapScreenCoordinator(
         }
     }
 }
+
+internal fun shouldShowBackendUnavailableDialog(enabled: Boolean, failures: List<String>): Boolean =
+    enabled && failures.isNotEmpty()
 
 @Composable
 private fun RememberMapEnvironment(

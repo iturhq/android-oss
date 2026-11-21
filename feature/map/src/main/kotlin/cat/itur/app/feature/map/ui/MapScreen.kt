@@ -57,19 +57,39 @@ fun MapScreen(
         modifier = modifier,
         viewModel = viewModel,
         locationPermissionCustomization = LocationPermissionCustomization(
-            check = locationPermissionCheck,
-            request = locationPermissionRequest,
+            locationPermissionCheck,
+            locationPermissionRequest,
         ),
-        openGlEsSupportCheck = openGlEsSupportCheck,
-        qrCustomization = qrCustomization.copy(
-            scanSheet = qrScanSheet ?: qrCustomization.scanSheet,
-        ),
+        displayOptions = MapDisplayOptions(openGlEsSupportCheck, showBackendUnavailableDialog = true),
+        qrCustomization = qrCustomization.copy(scanSheet = qrScanSheet ?: qrCustomization.scanSheet),
+    )
+}
+
+/** Allows a host with its own health surface to omit the default modal. */
+@Composable
+fun MapScreen(
+    showBackendUnavailableDialog: Boolean,
+    modifier: Modifier = Modifier,
+    viewModel: MapViewModel = hiltViewModel(),
+    qrCustomization: QrCustomization = QrCustomization(),
+) {
+    MapScreenCoordinator(
+        modifier = modifier,
+        viewModel = viewModel,
+        locationPermissionCustomization = LocationPermissionCustomization(::hasFineLocationPermission, null),
+        displayOptions = MapDisplayOptions(::checkOpenGlEsSupport, showBackendUnavailableDialog),
+        qrCustomization = qrCustomization,
     )
 }
 
 internal data class LocationPermissionCustomization(
     val check: (Context) -> Boolean,
     val request: (((Boolean) -> Unit) -> Unit)?,
+)
+
+internal data class MapDisplayOptions(
+    val openGlEsSupportCheck: (Context) -> OpenGlEsSupport,
+    val showBackendUnavailableDialog: Boolean,
 )
 
 private fun hasFineLocationPermission(context: Context): Boolean = ContextCompat.checkSelfPermission(
