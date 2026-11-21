@@ -31,4 +31,5 @@ enum class DataErrorCode(val activityMessage: String) {
     ACTIVITY_ENTITLEMENT_LAPSED("Continuous Premium or Pro coverage has lapsed."),
     ACTIVITY_NOT_READY("Mark the scheduled activity ready before starting it."),
     ACTIVITY_SCHEDULED_START_NOT_REACHED("The scheduled activity cannot start before its reserved time."),
+    ACTIVITY_START_UNAVAILABLE("Couldn't start the activity. Try again."),
 }

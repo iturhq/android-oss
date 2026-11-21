@@ -62,7 +62,10 @@ internal class FirebaseFunctionsActivityAdmissionGateway(
         val response = functions.getHttpsCallable(functionName).call(request).await()
         val responseActivityId = (response.data as? Map<*, *>)?.get("activityId") as? String
         if (responseActivityId.isNullOrBlank()) {
-            DataResult.Error("The activity service returned an invalid response")
+            DataResult.Error(
+                "The activity service returned an invalid response",
+                DataErrorCode.ACTIVITY_START_UNAVAILABLE.takeIf { functionName == "startActivity" },
+            )
         } else {
             DataResult.Success(IturActivityId(responseActivityId))
         }
@@ -72,6 +75,14 @@ internal class FirebaseFunctionsActivityAdmissionGateway(
         admissionFailure(functionName, request["activityId"] as? String, failure)
     }
 }
+
+private val technicalCallableFailures = setOf(
+    FirebaseFunctionsException.Code.UNAVAILABLE,
+    FirebaseFunctionsException.Code.INTERNAL,
+    FirebaseFunctionsException.Code.DEADLINE_EXCEEDED,
+    FirebaseFunctionsException.Code.UNKNOWN,
+    FirebaseFunctionsException.Code.DATA_LOSS,
+)
 
 private fun admissionFailure(
     functionName: String,
@@ -98,7 +109,17 @@ private fun admissionFailure(
                 "ActivityAdmission",
                 "Callable failed: operation=$functionName, status=${callable?.code?.name ?: "UNKNOWN"}",
             )
-            DataResult.Error("Activity admission failed")
+            DataResult.Error(
+                "Activity admission failed",
+                startFailureCode(functionName, callable?.code),
+            )
         }
     }
+}
+
+private fun startFailureCode(
+    functionName: String,
+    status: FirebaseFunctionsException.Code?,
+): DataErrorCode? = DataErrorCode.ACTIVITY_START_UNAVAILABLE.takeIf {
+    functionName == "startActivity" && status in technicalCallableFailures
 }

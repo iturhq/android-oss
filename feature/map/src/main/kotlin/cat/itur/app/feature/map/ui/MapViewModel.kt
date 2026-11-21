@@ -20,6 +20,7 @@ import cat.itur.app.core.data.health.BackendHealthStatus
 import cat.itur.app.core.data.health.BackendService
 import cat.itur.app.core.data.repository.ActivityFilter
 import cat.itur.app.core.data.repository.ActivityRepository
+import cat.itur.app.core.data.repository.DataErrorCode
 import cat.itur.app.core.data.repository.DataResult
 import cat.itur.app.core.data.repository.GpxTrackRepository
 import cat.itur.app.core.data.repository.InMemoryGpxTrackRepository
@@ -98,6 +99,13 @@ constructor(
 ) : ViewModel() {
     private val _uiState = MutableStateFlow<MapUiState>(MapUiState.Idle())
     val uiState = _uiState.asStateFlow()
+
+    private val mutableActivityAdmissionIssue = MutableStateFlow<ActivityAdmissionIssue?>(null)
+    val activityAdmissionIssue: StateFlow<ActivityAdmissionIssue?> = mutableActivityAdmissionIssue.asStateFlow()
+
+    fun clearActivityAdmissionIssue() {
+        mutableActivityAdmissionIssue.value = null
+    }
 
     // The current user.
     private val _currentUser = MutableStateFlow<User?>(null)
@@ -399,6 +407,7 @@ constructor(
                 actorTransition.unlock()
                 return@launch
             }
+            clearActivityAdmissionIssue()
             val previousState = _uiState.value
             _uiState.value = MapUiState.Loading
             try {
@@ -426,10 +435,14 @@ constructor(
             is DataResult.Success -> triggerOngoingState(result.data)
             is DataResult.Error -> {
                 if (!isAlreadyActiveElsewhere(organizer.id, targetActivityId = null)) {
+                    currentCoroutineContext().ensureActive()
                     backendHealthCoordinator.recheckNow(viewModelScope)
                     _uiState.value = MapUiState.Error(
                         result.admissionMessage("Couldn't start the activity. Try again."),
                     )
+                    if (result.code == DataErrorCode.ACTIVITY_START_UNAVAILABLE) {
+                        mutableActivityAdmissionIssue.value = ActivityAdmissionIssue.START_UNAVAILABLE
+                    }
                 }
             }
             is DataResult.NotFound -> _uiState.value = MapUiState.Error("Activity not found")
@@ -516,7 +529,10 @@ constructor(
 
     private suspend fun applySignInResult(result: SignInResult, retry: () -> Unit): Boolean = when (result) {
         is SignInResult.Success -> {
-            if (_currentUser.value?.id != result.user.id) identityGeneration++
+            if (_currentUser.value?.id != result.user.id) {
+                identityGeneration++
+                clearActivityAdmissionIssue()
+            }
             _currentUser.value = result.user
             _signInPresentation.value = null
             val active = findOngoingActivity(result.user)
@@ -651,6 +667,7 @@ constructor(
         identityGeneration++
         initialRestorePending = true
         initialRestoreSettled.value = false
+        clearActivityAdmissionIssue()
         _currentUser.value = null
         _signInPresentation.value = null
         val operations = actorOperations.children.filter { it !== exempt }.toList()

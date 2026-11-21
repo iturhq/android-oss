@@ -2521,6 +2521,7 @@ class MapViewModelTest {
 
             val state = assertIs<MapUiState.Error>(vm.uiState.value)
             assertEquals("Couldn't start the activity. Try again.", state.message)
+            assertNull(vm.activityAdmissionIssue.value)
         }
     }
 
@@ -2537,6 +2538,31 @@ class MapViewModelTest {
         runCurrent()
 
         assertEquals("Activity start limit reached.", assertIs<MapUiState.Error>(vm.uiState.value).message)
+        assertNull(vm.activityAdmissionIssue.value)
+    }
+
+    @Test
+    fun `typed start outage survives snackbar reset and clears explicitly or on identity loss`() = runTest {
+        val activityRepo = mockk<ActivityRepository>()
+        coEvery { activityRepo.getActivities(any()) } returns DataResult.Success(emptyList())
+        coEvery { activityRepo.getActiveActivityId(any()) } returns DataResult.Success(null)
+        coEvery { activityRepo.createActivity(TestFixtures.ORGANIZER_ID) } returns
+            DataResult.Error("Internal detail", DataErrorCode.ACTIVITY_START_UNAVAILABLE)
+        val vm = viewModel(activityRepo = activityRepo)
+
+        vm.startActivity(context)
+        runCurrent()
+        assertEquals("Couldn't start the activity. Try again.", assertIs<MapUiState.Error>(vm.uiState.value).message)
+        vm.triggerIdleState()
+        assertEquals(ActivityAdmissionIssue.START_UNAVAILABLE, vm.activityAdmissionIssue.value)
+        vm.clearActivityAdmissionIssue()
+        assertNull(vm.activityAdmissionIssue.value)
+
+        vm.startActivity(context)
+        runCurrent()
+        assertEquals(ActivityAdmissionIssue.START_UNAVAILABLE, vm.activityAdmissionIssue.value)
+        vm.onExternalIdentityLoss()
+        assertNull(vm.activityAdmissionIssue.value)
     }
 
     @Test

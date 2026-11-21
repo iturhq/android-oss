@@ -158,6 +158,21 @@ class ActivityAdmissionGatewayTest {
         }
         every { callable.call(emptyMap<String, String>()) } returns Tasks.forException(failure)
 
+        assertEquals(
+            DataResult.Error("Activity admission failed", DataErrorCode.ACTIVITY_START_UNAVAILABLE),
+            gateway.start(),
+        )
+    }
+
+    @Test
+    fun `permission rejection never looks like start infrastructure failure`() = runBlocking {
+        every { functions.getHttpsCallable("startActivity") } returns callable
+        val failure = mockk<FirebaseFunctionsException> {
+            every { details } returns null
+            every { code } returns FirebaseFunctionsException.Code.PERMISSION_DENIED
+        }
+        every { callable.call(emptyMap<String, String>()) } returns Tasks.forException(failure)
+
         assertEquals(DataResult.Error("Activity admission failed"), gateway.start())
     }
 
