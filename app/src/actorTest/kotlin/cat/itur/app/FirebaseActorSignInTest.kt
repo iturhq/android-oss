@@ -78,6 +78,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Source
 import com.google.firebase.functions.FirebaseFunctions
+import com.google.firebase.installations.FirebaseInstallations
 import dagger.hilt.android.testing.BindValue
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
@@ -254,7 +255,7 @@ class FirebaseActorSignInTest {
                         qrNotificationFlags.joinToString(" "),
                 )
             }
-            if (::fixtureControlApp.isInitialized) fixtureControlApp.delete()
+            if (::fixtureControlApp.isInitialized) fixtureControlApp.deleteAfterInstallationsReady()
             styleServer.close()
             styleThread.join(5_000)
         }
@@ -530,7 +531,7 @@ class FirebaseActorSignInTest {
             assertEquals(activityBefore, activityData(organizer))
         } finally {
             peerAuth.currentUser?.let { runCatching { Tasks.await(it.delete(), 15, TimeUnit.SECONDS) } }
-            peerApp.delete()
+            peerApp.deleteAfterInstallationsReady()
             organizer.close()
         }
     }
@@ -551,7 +552,7 @@ class FirebaseActorSignInTest {
             controlledLocation.requestCount.get() > providerRequestsBeforeFailure
         }
         waitForText("Location provider is unavailable.")
-        waitFor("map_state_recoverable_error")
+        compose.onNodeWithText("Try again").assertIsDisplayed()
     }
 
     @Test
@@ -692,7 +693,7 @@ class FirebaseActorSignInTest {
             mapScenario?.close()
             mapScenario = null
             organizerAuth.currentUser?.let { Tasks.await(it.delete(), 15, TimeUnit.SECONDS) }
-            fixtureApp.delete()
+            fixtureApp.deleteAfterInstallationsReady()
         }
     }
 
@@ -1055,7 +1056,7 @@ class FirebaseActorSignInTest {
             .setApplicationId("1:1234567890:android:${role}${UUID.randomUUID()}")
             .setApiKey("AIzaSy000000000000000000000000000000000").build(),
         "actor-$role-${UUID.randomUUID()}",
-    )
+    ).also(FirebaseApp::awaitInstallationId)
 
     private fun createOrganizerActivity(): OrganizerFixture {
         val app = newFirebaseApp("organizer")
@@ -1185,7 +1186,7 @@ class FirebaseActorSignInTest {
             )
         } finally {
             auth.currentUser?.let { runCatching { Tasks.await(it.delete(), 15, TimeUnit.SECONDS) } }
-            app.delete()
+            app.deleteAfterInstallationsReady()
         }
     }
 
@@ -1263,8 +1264,22 @@ private data class OrganizerFixture(
 ) {
     fun close() {
         auth.currentUser?.let { runCatching { Tasks.await(it.delete(), 15, TimeUnit.SECONDS) } }
-        app.delete()
+        app.deleteAfterInstallationsReady()
     }
+}
+
+private fun FirebaseApp.awaitInstallationId() {
+    // Functions resolves a Firebase Installations ID on a background executor. Complete
+    // that first lookup while this secondary app is alive so deletion cannot race the
+    // executor's later read of the FirebaseApp application context.
+    Tasks.await(FirebaseInstallations.getInstance(this).id, 15, TimeUnit.SECONDS)
+}
+
+private fun FirebaseApp.deleteAfterInstallationsReady() {
+    // The cached lookup also makes teardown fail synchronously instead of crashing a later
+    // instrumentation case if Firebase changes the initialization behavior.
+    awaitInstallationId()
+    delete()
 }
 
 class ActorLocationClient : LocationClient {
