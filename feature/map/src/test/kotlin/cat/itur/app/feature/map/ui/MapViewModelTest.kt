@@ -250,6 +250,39 @@ class MapViewModelTest {
     }
 
     @Test
+    fun `failed startup identity stays unavailable through retries until an authenticated session resolves`() = runTest {
+        val repository = mockk<UserRepository>(relaxed = true)
+        val activities = mockk<ActivityRepository>(relaxed = true)
+        coEvery { repository.getCurrentUser() } throws IllegalStateException("auth unavailable")
+        val vm = viewModel(activityRepo = activities, userRepo = repository)
+        runCurrent()
+
+        val initial = assertIs<MapUiState.RecoverableError>(vm.uiState.value)
+        assertTrue(initial.isIdentityRecovery)
+        initial.onCancel()
+        initial.onRetry()
+        runCurrent()
+
+        val retry = assertIs<MapUiState.RecoverableError>(vm.uiState.value)
+        assertTrue(retry.isIdentityRecovery)
+        assertNull(vm.currentUser.value)
+        assertNull(vm.ongoingActivityId.value)
+        coVerify(exactly = 0) { activities.getActiveActivityId(any()) }
+
+        val recovered = User.AnonymousUser(UserId("restored-firebase-user"))
+        coEvery { repository.getCurrentUser() } returns recovered
+        coEvery { activities.getActiveActivityId(recovered.id) } returns DataResult.Success(null)
+        coEvery { activities.getActivities(any()) } returns DataResult.Success(emptyList())
+        retry.onRetry()
+        runCurrent()
+
+        assertEquals(recovered, vm.currentUser.value)
+        assertIs<MapUiState.Idle>(vm.uiState.value)
+        coVerify(exactly = 1) { activities.getActiveActivityId(recovered.id) }
+        coVerify(exactly = 0) { repository.signOut() }
+    }
+
+    @Test
     fun `external session loss clears the map while auth is pending and retries without signing out remotely`() = runTest {
         val repository = mockk<UserRepository>(relaxed = true)
         val registered = User.RegisteredUser(UserId("old-registered"), "Organizer", null)

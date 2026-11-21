@@ -697,6 +697,7 @@ constructor(
                 }
             },
             onCancel = {},
+            isIdentityRecovery = true,
         )
     }
 
@@ -1203,11 +1204,15 @@ sealed interface MapUiState {
         val message: String,
     ) : MapUiState
 
-    class RecoverableError(
+    class RecoverableError internal constructor(
         val message: String,
         val onRetry: () -> Unit,
         val onCancel: () -> Unit,
-    ) : MapUiState
+        internal val isIdentityRecovery: Boolean,
+    ) : MapUiState {
+        constructor(message: String, onRetry: () -> Unit, onCancel: () -> Unit) :
+            this(message, onRetry, onCancel, isIdentityRecovery = false)
+    }
 }
 
 class SignInFailurePresentation(

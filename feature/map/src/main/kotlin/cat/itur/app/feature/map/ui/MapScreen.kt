@@ -65,7 +65,7 @@ fun MapScreen(
     )
 }
 
-/** Allows a host with its own health surface to omit the default modal. */
+/** Hosts with their own health surface can omit the health modal and show identity Retry inline. */
 @Composable
 fun MapScreen(
     showBackendUnavailableDialog: Boolean,

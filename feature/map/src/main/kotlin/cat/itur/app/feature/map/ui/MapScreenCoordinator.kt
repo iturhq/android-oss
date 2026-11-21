@@ -60,6 +60,7 @@ internal data class MapPresentation(
     val backendRetryCountdown: Int?,
     val authenticationActionsEnabled: Boolean,
     val activityActionsEnabled: Boolean,
+    val identityRecoveryNotice: MapUiState.RecoverableError?,
 )
 
 internal class MapInteractionState(
@@ -132,7 +133,7 @@ internal fun MapScreenCoordinator(
         modifier,
         locationPermissionCustomization.request,
     )
-    val presentation = CollectMapPresentation(viewModel)
+    val presentation = CollectMapPresentation(viewModel, displayOptions.showBackendUnavailableDialog)
     val interaction = RememberMapInteractionState(
         environment.context,
         locationPermissionCustomization.check,
@@ -184,7 +185,7 @@ private fun RememberMapEnvironment(
 }
 
 @Composable
-private fun CollectMapPresentation(viewModel: MapViewModel): MapPresentation {
+private fun CollectMapPresentation(viewModel: MapViewModel, showBackendUnavailableDialog: Boolean): MapPresentation {
     val uiState by viewModel.uiState.collectAsState()
     val backendAvailability by viewModel.backendAvailability.collectAsState()
     val currentUser by viewModel.currentUser.collectAsState()
@@ -217,6 +218,7 @@ private fun CollectMapPresentation(viewModel: MapViewModel): MapPresentation {
         backendRetryCountdown = backendAvailability.retryCountdown,
         authenticationActionsEnabled = BackendServiceIds.FIREBASE_AUTH !in failingServices,
         activityActionsEnabled = BackendServiceIds.FIREBASE_FIRESTORE !in failingServices,
+        identityRecoveryNotice = inlineIdentityRecovery(uiState, showBackendUnavailableDialog),
     )
 }
 

@@ -78,7 +78,9 @@ internal fun MapTransientSurfaces(
     interaction: MapInteractionState,
     qrCustomization: QrCustomization,
 ) {
-    RecoverableErrorSurface(presentation.uiState)
+    if (presentation.identityRecoveryNotice == null) {
+        RecoverableErrorSurface(presentation.uiState)
+    }
     SignInFailureSurface(presentation.signInPresentation)
     QrDisplaySurface(presentation.ongoingActivityId, interaction, qrCustomization.displayUrl)
     QrScanSurface(viewModel, environment.context, interaction, qrCustomization.scanSheet)

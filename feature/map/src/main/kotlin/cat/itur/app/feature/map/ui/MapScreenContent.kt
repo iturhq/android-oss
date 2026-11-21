@@ -172,6 +172,7 @@ private fun MapStateControls(
     interaction: MapInteractionState,
 ) {
     when {
+        presentation.identityRecoveryNotice != null -> IdentityRecoveryNotice(presentation.identityRecoveryNotice)
         presentation.currentUser == null -> MapPreparationIndicator(
             label = stringResource(R.string.feature_map_preparing_map),
             modifier = environment.modifier.testTag("map_state_loading"),
