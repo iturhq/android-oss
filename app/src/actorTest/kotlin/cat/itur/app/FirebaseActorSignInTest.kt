@@ -79,7 +79,6 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Source
 import com.google.firebase.functions.FirebaseFunctions
-import com.google.firebase.installations.FirebaseInstallations
 import dagger.hilt.android.testing.BindValue
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
@@ -256,7 +255,6 @@ class FirebaseActorSignInTest {
                         qrNotificationFlags.joinToString(" "),
                 )
             }
-            if (::fixtureControlApp.isInitialized) fixtureControlApp.deleteAfterInstallationsReady()
             styleServer.close()
             styleThread.join(5_000)
         }
@@ -532,7 +530,6 @@ class FirebaseActorSignInTest {
             assertEquals(activityBefore, activityData(organizer))
         } finally {
             peerAuth.currentUser?.let { runCatching { Tasks.await(it.delete(), 15, TimeUnit.SECONDS) } }
-            peerApp.deleteAfterInstallationsReady()
             organizer.close()
         }
     }
@@ -694,7 +691,6 @@ class FirebaseActorSignInTest {
             mapScenario?.close()
             mapScenario = null
             organizerAuth.currentUser?.let { Tasks.await(it.delete(), 15, TimeUnit.SECONDS) }
-            fixtureApp.deleteAfterInstallationsReady()
         }
     }
 
@@ -1051,13 +1047,16 @@ class FirebaseActorSignInTest {
         return response.data as? Map<*, *> ?: emptyMap<String, Any?>()
     }
 
+    // Secondary apps remain registered until the instrumentation process exits. Firebase
+    // Functions can enqueue later Installations ID work after a callable completes, so
+    // deleting an app during per-case teardown can crash a subsequent test on that executor.
     private fun newFirebaseApp(role: String): FirebaseApp = FirebaseApp.initializeApp(
         ApplicationProvider.getApplicationContext(),
         FirebaseOptions.Builder().setProjectId("demo-itur")
             .setApplicationId("1:1234567890:android:${role}${UUID.randomUUID()}")
             .setApiKey("AIzaSy000000000000000000000000000000000").build(),
         "actor-$role-${UUID.randomUUID()}",
-    ).also(FirebaseApp::awaitInstallationId)
+    )
 
     private fun createOrganizerActivity(): OrganizerFixture {
         val app = newFirebaseApp("organizer")
@@ -1187,7 +1186,6 @@ class FirebaseActorSignInTest {
             )
         } finally {
             auth.currentUser?.let { runCatching { Tasks.await(it.delete(), 15, TimeUnit.SECONDS) } }
-            app.deleteAfterInstallationsReady()
         }
     }
 
@@ -1265,22 +1263,7 @@ private data class OrganizerFixture(
 ) {
     fun close() {
         auth.currentUser?.let { runCatching { Tasks.await(it.delete(), 15, TimeUnit.SECONDS) } }
-        app.deleteAfterInstallationsReady()
     }
-}
-
-private fun FirebaseApp.awaitInstallationId() {
-    // Functions resolves a Firebase Installations ID on a background executor. Complete
-    // that first lookup while this secondary app is alive so deletion cannot race the
-    // executor's later read of the FirebaseApp application context.
-    Tasks.await(FirebaseInstallations.getInstance(this).id, 15, TimeUnit.SECONDS)
-}
-
-private fun FirebaseApp.deleteAfterInstallationsReady() {
-    // The cached lookup also makes teardown fail synchronously instead of crashing a later
-    // instrumentation case if Firebase changes the initialization behavior.
-    awaitInstallationId()
-    delete()
 }
 
 class ActorLocationClient : LocationClient {
