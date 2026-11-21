@@ -427,10 +427,12 @@ constructor(
             is DataResult.Error -> {
                 if (!isAlreadyActiveElsewhere(organizer.id, targetActivityId = null)) {
                     backendHealthCoordinator.recheckNow(viewModelScope)
-                    _uiState.value = MapUiState.Error(result.message)
+                    _uiState.value = MapUiState.Error(
+                        result.admissionMessage("Couldn't start the activity. Try again."),
+                    )
                 }
             }
-            is DataResult.NotFound -> _uiState.value = MapUiState.Error("Activity ${result.id} not found")
+            is DataResult.NotFound -> _uiState.value = MapUiState.Error("Activity not found")
         }
     }
 
@@ -448,8 +450,8 @@ constructor(
     }
 
     private suspend fun handleStartActivityFailure(failure: Throwable, previousState: MapUiState) {
-        val message = failure.message ?: "Failed to start an activity"
-        Log.e("MapViewModel", message, failure)
+        val message = "Couldn't start the activity. Try again."
+        Log.w("MapViewModel", "Start activity failed: ${failure::class.simpleName}")
         val organizerId = (_currentUser.value as? User.RegisteredUser)?.id
         if (organizerId != null && isAlreadyActiveElsewhere(organizerId, targetActivityId = null)) return
         _uiState.value = if (reportBackendFailure(failure)) previousState else MapUiState.Error(message)
@@ -743,12 +745,12 @@ constructor(
                     is DataResult.Error -> {
                         if (!isAlreadyActiveElsewhere(user.id, targetActivityId = activityId)) {
                             backendHealthCoordinator.recheckNow(viewModelScope)
-                            _uiState.value = MapUiState.Error(result.message)
+                            _uiState.value = MapUiState.Error(
+                                result.admissionMessage("Couldn't join the activity. Try again."),
+                            )
                         }
                     }
-                    is DataResult.NotFound ->
-                        _uiState.value =
-                            MapUiState.Error("Activity ${result.id} not found")
+                    is DataResult.NotFound -> _uiState.value = MapUiState.Error("Activity not found")
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -1214,6 +1216,8 @@ sealed interface MapUiState {
             this(message, onRetry, onCancel, isIdentityRecovery = false)
     }
 }
+
+private fun DataResult.Error.admissionMessage(fallback: String): String = code?.activityMessage ?: fallback
 
 class SignInFailurePresentation(
     val reason: SignInFailureReason,
