@@ -69,6 +69,12 @@ class BackendHealthRecoveryCoordinator @Inject constructor(
     private var scheduleGeneration = 0L
     private var checkJob: Job? = null
     private var retryAttempt = 0
+    private var onScheduledRetry: (() -> Unit)? = null
+
+    internal fun start(scope: CoroutineScope, onScheduledRetry: () -> Unit) {
+        start(scope)
+        this.onScheduledRetry = onScheduledRetry
+    }
 
     /** Starts or resumes monitoring once. Repeated starts for the same scope are no-ops. */
     fun start(scope: CoroutineScope) {
@@ -89,6 +95,7 @@ class BackendHealthRecoveryCoordinator @Inject constructor(
     /** Stops countdown, cadence, and probes while retaining the last service evidence. */
     fun stop() {
         monitoringScope = null
+        onScheduledRetry = null
         scheduleGeneration += 1
         scheduledJob?.cancel()
         scheduledJob = null
@@ -294,12 +301,12 @@ class BackendHealthRecoveryCoordinator @Inject constructor(
                     mutableRetryCountdown.value = remaining
                     delay(1_000L)
                 }
+                if (scheduleGeneration != generation) return@launch
                 retryAttempt += 1
-                if (scheduleGeneration == generation) {
-                    scheduledJob = null
-                    scheduledMode = null
-                    mutableRetryCountdown.value = null
-                }
+                scheduledJob = null
+                scheduledMode = null
+                mutableRetryCountdown.value = null
+                onScheduledRetry?.invoke()
                 requestHealthCheck()
             } finally {
                 if (scheduleGeneration == generation) mutableRetryCountdown.value = null

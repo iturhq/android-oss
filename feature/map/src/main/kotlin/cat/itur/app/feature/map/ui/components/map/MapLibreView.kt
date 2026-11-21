@@ -13,11 +13,13 @@ import android.util.Log
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
@@ -174,7 +176,8 @@ fun MapLibreView(
     var nowMillis by remember { mutableStateOf(System.currentTimeMillis()) }
     val mapView = remember { MapViewHost.create(context) }
     var mapLibreMap by remember { mutableStateOf<MapLibreMap?>(null) }
-    var styleLoaded by remember { mutableStateOf(false) }
+    val styleLoadedState = remember(input.styleUrl) { mutableStateOf(false) }
+    var styleLoaded by styleLoadedState
     var styleGeneration by remember { mutableLongStateOf(0L) }
     var locationComponent by remember { mutableStateOf<LocationComponent?>(null) }
     var mapViewportHeight by remember { mutableStateOf(0) }
@@ -182,9 +185,9 @@ fun MapLibreView(
     val accessibilityDescription = input.accessibilityDescription(nowMillis, recencyThresholds)
     MapViewHost.UpdateRecencyClock { nowMillis = it }
 
-    MapRenderingCallbacks(mapView, callbacks.onStyleLoadFailed, callbacks.onStyleLoadSucceeded)
-    ManualZoomEffect(mapLibreMap, callbacks.onManualZoomChanged)
     MapLifecycleEffect(lifecycle, mapView)
+    MapRenderingCallbacks(mapView, styleLoadedState, callbacks.onStyleLoadFailed, callbacks.onStyleLoadSucceeded)
+    ManualZoomEffect(mapLibreMap, callbacks.onManualZoomChanged)
     MapLocationComponentEffect(
         state = MapLocationTrackingState.from(input, styleLoaded, mapLibreMap, mapViewportHeight),
         context = context,
@@ -234,21 +237,33 @@ fun MapLibreView(
 @Composable
 private fun MapRenderingCallbacks(
     mapView: MapView,
+    styleLoaded: State<Boolean>,
     onStyleLoadFailed: () -> Unit,
     onStyleLoadSucceeded: () -> Unit,
 ) {
-    DisposableEffect(mapView, onStyleLoadFailed, onStyleLoadSucceeded) {
-        val failureListener = MapView.OnDidFailLoadingMapListener { onStyleLoadFailed() }
+    val reportFailure by rememberUpdatedState(onStyleLoadFailed)
+    val reportSuccess by rememberUpdatedState(onStyleLoadSucceeded)
+    DisposableEffect(mapView, styleLoaded) {
+        var active = true
+        var failed = false
+        fun fail() {
+            if (!active) return
+            failed = true
+            reportFailure()
+        }
+        val failureListener = MapView.OnDidFailLoadingMapListener { fail() }
         val renderingListener = MapView.OnDidFinishRenderingMapListener { fully ->
-            if (fully) onStyleLoadSucceeded()
+            val styleRendered = fully && styleLoaded.value
+            if (active && styleRendered && !failed) reportSuccess()
         }
         val shaderFailureListener = MapView.OnShaderCompileFailedListener { _, _, _ ->
-            onStyleLoadFailed()
+            fail()
         }
         mapView.addOnDidFailLoadingMapListener(failureListener)
         mapView.addOnDidFinishRenderingMapListener(renderingListener)
         mapView.addOnShaderCompileFailedListener(shaderFailureListener)
         onDispose {
+            active = false
             mapView.removeOnDidFailLoadingMapListener(failureListener)
             mapView.removeOnDidFinishRenderingMapListener(renderingListener)
             mapView.removeOnShaderCompileFailedListener(shaderFailureListener)
@@ -276,18 +291,27 @@ private fun ManualZoomEffect(map: MapLibreMap?, onManualZoomChanged: () -> Unit)
 
 @Composable
 private fun MapLifecycleEffect(lifecycle: Lifecycle, mapView: MapView) {
-    DisposableEffect(lifecycle) {
+    DisposableEffect(lifecycle, mapView) {
+        var destroyed = false
         val observer = object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) = mapView.onStart()
             override fun onResume(owner: LifecycleOwner) = mapView.onResume()
             override fun onPause(owner: LifecycleOwner) = mapView.onPause()
             override fun onStop(owner: LifecycleOwner) = mapView.onStop()
-            override fun onDestroy(owner: LifecycleOwner) = mapView.onDestroy()
+            override fun onDestroy(owner: LifecycleOwner) {
+                destroyed = true
+                mapView.onDestroy()
+            }
         }
         lifecycle.addObserver(observer)
-        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) mapView.onStart()
-        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) mapView.onResume()
-        onDispose { lifecycle.removeObserver(observer) }
+        onDispose {
+            lifecycle.removeObserver(observer)
+            if (!destroyed) {
+                if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) mapView.onPause()
+                if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) mapView.onStop()
+                mapView.onDestroy()
+            }
+        }
     }
 }
 

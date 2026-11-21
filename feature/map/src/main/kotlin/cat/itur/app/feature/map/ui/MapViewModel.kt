@@ -181,6 +181,17 @@ constructor(
 
     fun reportMapStyleLoadSucceeded() = mapStyleRendererHealthReporter.styleLoadSucceeded()
 
+    /** The renderer's own outcome, including while independent backend probes are pending. */
+    val mapOperationAvailability = mapStyleRendererHealthReporter.availability
+    internal val mapRenderGeneration = mapStyleRendererHealthReporter.renderGeneration
+
+    /** Recreates the failed renderer in the current map screen while retaining activity state. */
+    fun requestMapOperationRecovery() = mapStyleRendererHealthReporter.requestRecovery(supersedeInFlight = true)
+
+    internal fun onRenderFailed(generation: Long) = mapStyleRendererHealthReporter.styleLoadFailed(generation)
+
+    internal fun onRenderSucceeded(generation: Long) = mapStyleRendererHealthReporter.styleLoadSucceeded(generation)
+
     fun clearGpxTrack() = viewModelScope.launch {
         gpxTrackRepository.setTrack(null)
     }
@@ -312,7 +323,7 @@ constructor(
      * Starts lifecycle-aware periodic monitoring. The Compose screen calls this on `ON_START`.
      */
     fun startBackendMonitoring() {
-        backendHealthCoordinator.start(viewModelScope)
+        backendHealthCoordinator.start(viewModelScope) { mapStyleRendererHealthReporter.requestRecovery() }
     }
 
     /**
@@ -358,6 +369,7 @@ constructor(
      * Cancels the pending countdown and probes every service immediately.
      */
     fun retryNow() {
+        requestMapOperationRecovery()
         backendHealthCoordinator.retryNow(viewModelScope)
     }
 

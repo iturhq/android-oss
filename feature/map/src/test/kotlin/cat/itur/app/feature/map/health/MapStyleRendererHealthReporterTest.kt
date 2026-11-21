@@ -18,6 +18,37 @@ import kotlin.test.assertTrue
 class MapStyleRendererHealthReporterTest {
 
     @Test
+    fun `recovery keeps failure latched and ignores superseded callbacks`() {
+        val reporter = RecordingReporter()
+        val healthReporter = MapStyleRendererHealthReporter(Lazy { reporter })
+        val initial = healthReporter.renderGeneration.value
+
+        healthReporter.requestRecovery()
+        assertEquals(initial, healthReporter.renderGeneration.value)
+        healthReporter.styleLoadFailed(initial)
+        healthReporter.requestRecovery()
+        val firstRetry = healthReporter.renderGeneration.value
+        healthReporter.requestRecovery()
+        assertEquals(firstRetry, healthReporter.renderGeneration.value)
+
+        healthReporter.requestRecovery(supersedeInFlight = true)
+        val secondRetry = healthReporter.renderGeneration.value
+        assertTrue(secondRetry > firstRetry)
+
+        healthReporter.styleLoadSucceeded(initial)
+        healthReporter.styleLoadSucceeded(firstRetry)
+        assertEquals(MapOperationAvailability.Unavailable, healthReporter.availability.value)
+        assertEquals(1, reporter.reports.size)
+
+        healthReporter.styleLoadSucceeded(secondRetry)
+        healthReporter.styleLoadFailed(firstRetry)
+        healthReporter.requestRecovery()
+        assertEquals(MapOperationAvailability.Available, healthReporter.availability.value)
+        assertEquals(secondRetry, healthReporter.renderGeneration.value)
+        assertEquals(2, reporter.reports.size)
+    }
+
+    @Test
     fun `renderer load failure reports fixed sanitised degraded map-style evidence`() {
         val reporter = RecordingReporter()
         val healthReporter = MapStyleRendererHealthReporter(Lazy { reporter })
