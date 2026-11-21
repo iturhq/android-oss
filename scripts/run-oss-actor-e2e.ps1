@@ -11,6 +11,9 @@ $runnerArguments = @{
     DeviceSerial = $DeviceSerial
     DeviceResource = 'android-api36'
     ExpectedApiLevel = '36'
+    # A new Play Store AVD finishes bundled Play services installation and
+    # dex-optimization after boot, which force-stops dependent app processes.
+    DeviceSettleSeconds = 90
     EmulatorResource = 'android-connected-prod-emulators'
     AdminPath = $AdminPath
     TestClass = $TestClass
