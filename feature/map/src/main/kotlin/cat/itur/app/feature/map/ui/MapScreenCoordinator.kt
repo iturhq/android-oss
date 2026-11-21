@@ -159,7 +159,10 @@ internal fun MapScreenCoordinator(
     }
 }
 
-internal fun shouldShowBackendUnavailableDialog(enabled: Boolean, failures: List<String>): Boolean = enabled && failures.isNotEmpty()
+internal fun shouldShowBackendUnavailableDialog(
+    enabled: Boolean,
+    failures: List<String>,
+): Boolean = enabled && failures.isNotEmpty()
 
 @Composable
 private fun RememberMapEnvironment(
