@@ -325,6 +325,37 @@ class MapViewModelTest {
     }
 
     @Test
+    fun `start requested during external identity recovery runs after the restored identity settles`() = runTest {
+        val repository = mockk<UserRepository>(relaxed = true)
+        val original = User.RegisteredUser(UserId("original-organizer"), "Original", null)
+        val replacement = User.RegisteredUser(UserId("replacement-organizer"), "Replacement", null)
+        val recoveryEntered = CompletableDeferred<Unit>()
+        val completeRecovery = CompletableDeferred<User>()
+        val activities = activityRepo()
+        coEvery { repository.getCurrentUser() } returns original
+        val vm = viewModel(activityRepo = activities, userRepo = repository)
+        runCurrent()
+        coEvery { repository.getCurrentUser() } coAnswers {
+            recoveryEntered.complete(Unit)
+            completeRecovery.await()
+        }
+
+        vm.onExternalIdentityLoss()
+        runCurrent()
+        assertTrue(recoveryEntered.isCompleted)
+        vm.startActivity(context)
+        runCurrent()
+        assertNull(vm.currentUser.value)
+
+        completeRecovery.complete(replacement)
+        runCurrent()
+
+        assertEquals(replacement, vm.currentUser.value)
+        val ongoing = assertIs<MapUiState.Ongoing>(vm.uiState.value)
+        assertEquals(replacement.id, ongoing.organizer.id)
+    }
+
+    @Test
     fun `external session loss cancels active and queued location writes without ending the activity`() = runTest {
         val reports = List(2) { RecordingLocationReportMeasurement() }
         val firstWriteEntered = CompletableDeferred<Unit>()

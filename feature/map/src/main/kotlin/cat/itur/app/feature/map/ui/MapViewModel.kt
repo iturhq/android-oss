@@ -165,6 +165,7 @@ constructor(
     private val actorTransition = Mutex()
     private val actorOperations = SupervisorJob(viewModelScope.coroutineContext[Job])
     private var identityRecoveryPending = false
+    private var identityRecoveryTransitionRunning = false
     private var providerSignOutRunning = false
     private var resolvingIdentity = false
     private var identityGeneration = 0L
@@ -400,24 +401,30 @@ constructor(
      */
     fun startActivity(context: Context) {
         viewModelScope.launch(actorOperations) {
-            if (identityRecoveryPending) return@launch
+            val waitForIdentityRecovery = identityRecoveryTransitionRunning
+            if (identityRecoveryPending && !waitForIdentityRecovery) return@launch
             initialRestoreSettled.first { it }
-            if (!actorTransition.tryLock()) return@launch
-            if (!canBeginActivityTransition()) {
-                actorTransition.unlock()
+            if (waitForIdentityRecovery) {
+                actorTransition.withLock { startActivityIfEligible(context) }
                 return@launch
             }
-            clearActivityAdmissionIssue()
-            val previousState = _uiState.value
-            _uiState.value = MapUiState.Loading
+            if (!actorTransition.tryLock()) return@launch
             try {
-                runCatchingRecoverable { startActivityTransition(context, previousState) }
-                    .exceptionOrNull()
-                    ?.let { handleStartActivityFailure(it, previousState) }
+                startActivityIfEligible(context)
             } finally {
                 actorTransition.unlock()
             }
         }
+    }
+
+    private suspend fun startActivityIfEligible(context: Context) {
+        if (!canBeginActivityTransition()) return
+        clearActivityAdmissionIssue()
+        val previousState = _uiState.value
+        _uiState.value = MapUiState.Loading
+        runCatchingRecoverable { startActivityTransition(context, previousState) }
+            .exceptionOrNull()
+            ?.let { handleStartActivityFailure(it, previousState) }
     }
 
     private suspend fun startActivityTransition(context: Context, previousState: MapUiState) {
@@ -655,9 +662,14 @@ constructor(
         val hasIdentity = _currentUser.value != null || resolvingIdentity
         if (!hasIdentity || providerSignOutRunning) return
         val invalidatedWork = clearLocalIdentity()
+        identityRecoveryTransitionRunning = true
         viewModelScope.launch {
-            invalidatedWork.joinAll()
-            actorTransition.withLock { restoreIdentityOrOfferRetry() }
+            try {
+                invalidatedWork.joinAll()
+                actorTransition.withLock { restoreIdentityOrOfferRetry() }
+            } finally {
+                identityRecoveryTransitionRunning = false
+            }
         }
     }
 
