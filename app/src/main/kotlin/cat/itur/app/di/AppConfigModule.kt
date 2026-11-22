@@ -25,7 +25,7 @@ object AppConfigModule {
 
     @Provides
     fun provideMapStyleConfig(): MapStyleConfig = MapStyleConfig(
-        styleUrl = "https://api.maptiler.com/maps/outdoor-v4/style.json?key=${BuildConfig.MAPTILER_API_KEY}",
+        styleUrl = mapStyleUrl(BuildConfig.MAPTILER_API_KEY),
     )
 
     @Provides
@@ -43,3 +43,6 @@ object AppConfigModule {
         updateIntervalMillis = 2_000L,
     )
 }
+
+internal fun mapStyleUrl(mapTilerApiKey: String): String =
+    "https://api.maptiler.com/maps/topo-v4/style.json?key=$mapTilerApiKey"

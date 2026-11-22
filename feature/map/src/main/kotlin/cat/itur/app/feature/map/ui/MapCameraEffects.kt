@@ -65,13 +65,7 @@ internal fun InitialCenteringEffect(
                 val importedTrackOwnsInitialCamera =
                     presentation.gpxTrack != null && presentation.ongoingActivityId == null
                 if (!interaction.hasManualZoomOverride && !importedTrackOwnsInitialCamera) {
-                    zoomOnUser(
-                        map = map,
-                        location = location,
-                        recentLocations = interaction.recentLocations,
-                        viewportHeightPixels = interaction.mapViewportHeightPixels,
-                        isDirectionOfTravel = interaction.isDirectionOfTravel,
-                    )
+                    zoomOnInitialLocation(map, location)
                 }
             },
         )
