@@ -31,6 +31,7 @@ private const val DEGREES_PER_HALF_TURN = 180.0
 private const val HALF_TURN = 2.0
 private const val MILLIS_PER_SECOND_DOUBLE = 1_000.0
 internal const val SINGLE_LOCATION_ZOOM = 15.0
+internal const val INITIAL_LOCATION_ZOOM = 13.5
 
 internal data class RecentLocation(
     val latitude: Double,
@@ -122,11 +123,18 @@ internal fun centerOnInitialLocationIfReady(
     map: MapLibreMap?,
     location: Location?,
     alreadyCentered: Boolean,
-    center: (MapLibreMap, Location) -> Unit = ::zoomOnUser,
+    center: (MapLibreMap, Location) -> Unit = ::zoomOnInitialLocation,
 ): Boolean {
     if (alreadyCentered || map == null || location == null) return alreadyCentered
     center(map, location)
     return true
+}
+
+/** Establishes broad geographic context for the first available user location only. */
+internal fun zoomOnInitialLocation(map: MapLibreMap, location: Location) {
+    map.animateCamera(
+        CameraUpdateFactory.newLatLngZoom(LatLng(location.latitude, location.longitude), INITIAL_LOCATION_ZOOM),
+    )
 }
 
 /**
