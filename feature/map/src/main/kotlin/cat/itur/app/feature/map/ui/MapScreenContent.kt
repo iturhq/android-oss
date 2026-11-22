@@ -42,9 +42,6 @@ import cat.itur.app.core.domain.model.User
 import cat.itur.app.feature.map.R
 import cat.itur.app.feature.map.ui.components.map.ErrorState
 import cat.itur.app.feature.map.ui.components.map.IdleState
-import cat.itur.app.feature.map.ui.components.map.MapLibreView
-import cat.itur.app.feature.map.ui.components.map.MapLibreViewCallbacks
-import cat.itur.app.feature.map.ui.components.map.MapLibreViewInput
 import cat.itur.app.feature.map.ui.components.map.NoMapView
 import cat.itur.app.feature.map.ui.components.map.OngoingState
 import cat.itur.app.feature.map.ui.components.map.OngoingStateActions
@@ -118,30 +115,7 @@ private fun MapReadyContent(
     if (environment.isInspection) {
         NoMapView(modifier = mapSurfaceModifier)
     } else {
-        MapLibreView(
-            input = MapLibreViewInput(
-                styleUrl = viewModel.mapStyleConfig.styleUrl,
-                isActivityOngoing = presentation.ongoingActivityId != null,
-                activityId = presentation.ongoingActivityId,
-                locationPermissionGranted = interaction.locationPermissionGranted,
-                organizerId = presentation.organizerId,
-                currentUserId = presentation.currentUser?.id,
-                currentLocation = presentation.lastLocation,
-                participantLocations = presentation.participantLocations,
-                participantSignals = presentation.participantSignals,
-                gpxTrack = presentation.gpxTrack,
-                isDirectionOfTravel = presentation.ongoingActivityId != null &&
-                    interaction.isDirectionOfTravel,
-            ),
-            modifier = mapSurfaceModifier,
-            callbacks = MapLibreViewCallbacks(
-                onMapReady = { interaction.mapLibreMap = it },
-                onViewportHeightChanged = { interaction.mapViewportHeightPixels = it },
-                onManualZoomChanged = interaction::stopCameraTrackingForManualZoom,
-                onStyleLoadFailed = viewModel::reportMapStyleLoadFailed,
-                onStyleLoadSucceeded = viewModel::reportMapStyleLoadSucceeded,
-            ),
-        )
+        ReadyMapRenderer(viewModel, presentation, interaction, mapSurfaceModifier)
     }
     Box(
         modifier = Modifier
@@ -198,6 +172,7 @@ private fun MapStateControls(
     interaction: MapInteractionState,
 ) {
     when {
+        presentation.identityRecoveryNotice != null -> IdentityRecoveryNotice(presentation.identityRecoveryNotice)
         presentation.currentUser == null -> MapPreparationIndicator(
             label = stringResource(R.string.feature_map_preparing_map),
             modifier = environment.modifier.testTag("map_state_loading"),

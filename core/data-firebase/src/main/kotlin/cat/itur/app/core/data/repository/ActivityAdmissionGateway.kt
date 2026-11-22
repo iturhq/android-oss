@@ -5,6 +5,7 @@
 
 package cat.itur.app.core.data.repository
 
+import android.util.Log
 import cat.itur.app.core.domain.id.IturActivityId
 import cat.itur.app.core.model.ParticipantSignal
 import com.google.firebase.functions.FirebaseFunctions
@@ -61,25 +62,64 @@ internal class FirebaseFunctionsActivityAdmissionGateway(
         val response = functions.getHttpsCallable(functionName).call(request).await()
         val responseActivityId = (response.data as? Map<*, *>)?.get("activityId") as? String
         if (responseActivityId.isNullOrBlank()) {
-            DataResult.Error("The activity service returned an invalid response")
+            DataResult.Error(
+                "The activity service returned an invalid response",
+                DataErrorCode.ACTIVITY_START_UNAVAILABLE.takeIf { functionName == "startActivity" },
+            )
         } else {
             DataResult.Success(IturActivityId(responseActivityId))
         }
     } catch (cancellation: CancellationException) {
         throw cancellation
     } catch (failure: Exception) {
-        val reason = ((failure as? FirebaseFunctionsException)?.details as? Map<*, *>)
-            ?.get("reason") as? String
-        when (reason) {
-            "activity-full" -> DataResult.Error(
-                message = "This activity is full.",
-                code = DataErrorCode.ACTIVITY_FULL,
+        admissionFailure(functionName, request["activityId"] as? String, failure)
+    }
+}
+
+private val technicalCallableFailures = setOf(
+    FirebaseFunctionsException.Code.UNAVAILABLE,
+    FirebaseFunctionsException.Code.INTERNAL,
+    FirebaseFunctionsException.Code.DEADLINE_EXCEEDED,
+    FirebaseFunctionsException.Code.UNKNOWN,
+    FirebaseFunctionsException.Code.DATA_LOSS,
+)
+
+private fun admissionFailure(
+    functionName: String,
+    activityId: String?,
+    failure: Exception,
+): DataResult<Nothing> {
+    val callable = failure as? FirebaseFunctionsException
+    val rejection = when ((callable?.details as? Map<*, *>)?.get("reason")) {
+        "activity-full" -> DataErrorCode.ACTIVITY_FULL
+        "activity-start-limit-reached" -> DataErrorCode.ACTIVITY_START_LIMIT_REACHED
+        "already-active" -> DataErrorCode.ACTIVITY_ALREADY_ACTIVE
+        "event-pass-confirmation-required" -> DataErrorCode.EVENT_PASS_CONFIRMATION_REQUIRED
+        "entitlement-lapsed" -> DataErrorCode.ACTIVITY_ENTITLEMENT_LAPSED
+        "activity-not-ready" -> DataErrorCode.ACTIVITY_NOT_READY
+        "scheduled-start-not-reached" -> DataErrorCode.ACTIVITY_SCHEDULED_START_NOT_REACHED
+        else -> null
+    }
+    return when {
+        rejection != null -> DataResult.Error(rejection.activityMessage, rejection)
+        activityId != null && callable?.code == FirebaseFunctionsException.Code.NOT_FOUND ->
+            DataResult.NotFound(activityId)
+        else -> {
+            Log.w(
+                "ActivityAdmission",
+                "Callable failed: operation=$functionName, status=${callable?.code?.name ?: "UNKNOWN"}",
             )
-            "activity-start-limit-reached" -> DataResult.Error(
-                message = "Activity start limit reached.",
-                code = DataErrorCode.ACTIVITY_START_LIMIT_REACHED,
+            DataResult.Error(
+                "Activity admission failed",
+                startFailureCode(functionName, callable?.code),
             )
-            else -> DataResult.Error(failure.message ?: "Activity admission failed")
         }
     }
+}
+
+private fun startFailureCode(
+    functionName: String,
+    status: FirebaseFunctionsException.Code?,
+): DataErrorCode? = DataErrorCode.ACTIVITY_START_UNAVAILABLE.takeIf {
+    functionName == "startActivity" && status in technicalCallableFailures
 }

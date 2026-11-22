@@ -30,7 +30,7 @@ class ActivityAdmissionGatewayTest {
     fun `GIVEN backend rejects capacity WHEN joining THEN neutral structured error is mapped`() = runBlocking {
         every { functions.getHttpsCallable("joinActivity") } returns callable
         val failure = mockk<FirebaseFunctionsException> {
-            every { message } returns "This activity is full."
+            every { message } returns "Untrusted capacity detail"
             every { details } returns mapOf("reason" to "activity-full")
         }
         every { callable.call(mapOf("activityId" to "Activity000000000001")) } returns
@@ -47,7 +47,7 @@ class ActivityAdmissionGatewayTest {
     fun `GIVEN backend rejects monthly start WHEN starting THEN neutral structured error is mapped`() = runBlocking {
         every { functions.getHttpsCallable("startActivity") } returns callable
         val failure = mockk<FirebaseFunctionsException> {
-            every { message } returns "The activity start limit for this month has been reached."
+            every { message } returns "Untrusted monthly limit detail"
             every { details } returns mapOf("reason" to "activity-start-limit-reached")
         }
         every { callable.call(emptyMap<String, String>()) } returns Tasks.forException(failure)
@@ -146,6 +146,73 @@ class ActivityAdmissionGatewayTest {
         val result = gateway.leave(IturActivityId("Activity000000000001"))
 
         assertEquals("Activity admission failed", assertIs<DataResult.Error>(result).message)
+    }
+
+    @Test
+    fun `unknown transport detail never enters the admission result`() = runBlocking {
+        every { functions.getHttpsCallable("startActivity") } returns callable
+        val failure = mockk<FirebaseFunctionsException> {
+            every { message } returns "UNAVAILABLE: internal transport detail"
+            every { details } returns mapOf("reason" to "unrecognized-technical-reason")
+            every { code } returns FirebaseFunctionsException.Code.UNAVAILABLE
+        }
+        every { callable.call(emptyMap<String, String>()) } returns Tasks.forException(failure)
+
+        assertEquals(
+            DataResult.Error("Activity admission failed", DataErrorCode.ACTIVITY_START_UNAVAILABLE),
+            gateway.start(),
+        )
+    }
+
+    @Test
+    fun `permission rejection never looks like start infrastructure failure`() = runBlocking {
+        every { functions.getHttpsCallable("startActivity") } returns callable
+        val failure = mockk<FirebaseFunctionsException> {
+            every { details } returns null
+            every { code } returns FirebaseFunctionsException.Code.PERMISSION_DENIED
+        }
+        every { callable.call(emptyMap<String, String>()) } returns Tasks.forException(failure)
+
+        assertEquals(DataResult.Error("Activity admission failed"), gateway.start())
+    }
+
+    @Test
+    fun `known backend not found carries only the requested activity identity`() = runBlocking {
+        val id = IturActivityId("Activity000000000001")
+        every { functions.getHttpsCallable("joinActivity") } returns callable
+        val failure = mockk<FirebaseFunctionsException> {
+            every { message } returns "Internal missing record detail"
+            every { details } returns null
+            every { code } returns FirebaseFunctionsException.Code.NOT_FOUND
+        }
+        every { callable.call(mapOf("activityId" to id.value)) } returns Tasks.forException(failure)
+
+        assertEquals(DataResult.NotFound(id.value), gateway.join(id))
+    }
+
+    @Test
+    fun `frozen Event Pass and lapse reasons use their stable business outcomes`() = runBlocking {
+        every { functions.getHttpsCallable("startActivity") } returns callable
+        val cases = listOf(
+            Triple(
+                "event-pass-confirmation-required",
+                DataErrorCode.EVENT_PASS_CONFIRMATION_REQUIRED,
+                "Confirm Event Pass redemption before starting this activity.",
+            ),
+            Triple(
+                "entitlement-lapsed",
+                DataErrorCode.ACTIVITY_ENTITLEMENT_LAPSED,
+                "Continuous Premium or Pro coverage has lapsed.",
+            ),
+        )
+        for ((reason, code, expectedMessage) in cases) {
+            val failure = mockk<FirebaseFunctionsException> {
+                every { message } returns "Untrusted backend detail"
+                every { details } returns mapOf("reason" to reason)
+            }
+            every { callable.call(emptyMap<String, String>()) } returns Tasks.forException(failure)
+            assertEquals(DataResult.Error(expectedMessage, code), gateway.start())
+        }
     }
 
     @Test

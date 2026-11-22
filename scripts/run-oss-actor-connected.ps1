@@ -2,6 +2,7 @@ param(
     [string]$DeviceSerial = 'emulator-5556',
     [string]$DeviceResource = 'android-api29',
     [string]$ExpectedApiLevel = '29',
+    [int]$DeviceSettleSeconds = 0,
     [string]$EmulatorResource = 'android-connected-prod-emulators',
     [string]$AdminPath = (Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'admin-web'),
     [string]$TestClass = '',
@@ -237,6 +238,10 @@ try {
     if ($script:LastNativeExitCode -ne 0) { throw "Could not read Android device $DeviceSerial API level." }
     if ($apiLevel -ne $ExpectedApiLevel) {
         throw "Android device $DeviceSerial is API $apiLevel; API $ExpectedApiLevel is required."
+    }
+    if ($DeviceSettleSeconds -gt 0) {
+        Write-Host "Waiting $DeviceSettleSeconds seconds for Android system package maintenance to settle."
+        Start-Sleep -Seconds $DeviceSettleSeconds
     }
 
     $suiteStarted = $true

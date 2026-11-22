@@ -20,6 +20,7 @@ import cat.itur.app.core.data.health.BackendHealthStatus
 import cat.itur.app.core.data.health.BackendService
 import cat.itur.app.core.data.repository.ActivityFilter
 import cat.itur.app.core.data.repository.ActivityRepository
+import cat.itur.app.core.data.repository.DataErrorCode
 import cat.itur.app.core.data.repository.DataResult
 import cat.itur.app.core.data.repository.GpxTrackRepository
 import cat.itur.app.core.data.repository.InMemoryGpxTrackRepository
@@ -98,6 +99,13 @@ constructor(
 ) : ViewModel() {
     private val _uiState = MutableStateFlow<MapUiState>(MapUiState.Idle())
     val uiState = _uiState.asStateFlow()
+
+    private val mutableActivityAdmissionIssue = MutableStateFlow<ActivityAdmissionIssue?>(null)
+    val activityAdmissionIssue: StateFlow<ActivityAdmissionIssue?> = mutableActivityAdmissionIssue.asStateFlow()
+
+    fun clearActivityAdmissionIssue() {
+        mutableActivityAdmissionIssue.value = null
+    }
 
     // The current user.
     private val _currentUser = MutableStateFlow<User?>(null)
@@ -180,6 +188,17 @@ constructor(
     fun reportMapStyleLoadFailed() = mapStyleRendererHealthReporter.styleLoadFailed()
 
     fun reportMapStyleLoadSucceeded() = mapStyleRendererHealthReporter.styleLoadSucceeded()
+
+    /** The renderer's own outcome, including while independent backend probes are pending. */
+    val mapOperationAvailability = mapStyleRendererHealthReporter.availability
+    internal val mapRenderGeneration = mapStyleRendererHealthReporter.renderGeneration
+
+    /** Recreates the failed renderer in the current map screen while retaining activity state. */
+    fun requestMapOperationRecovery() = mapStyleRendererHealthReporter.requestRecovery(supersedeInFlight = true)
+
+    internal fun onRenderFailed(generation: Long) = mapStyleRendererHealthReporter.styleLoadFailed(generation)
+
+    internal fun onRenderSucceeded(generation: Long) = mapStyleRendererHealthReporter.styleLoadSucceeded(generation)
 
     fun clearGpxTrack() = viewModelScope.launch {
         gpxTrackRepository.setTrack(null)
@@ -312,7 +331,7 @@ constructor(
      * Starts lifecycle-aware periodic monitoring. The Compose screen calls this on `ON_START`.
      */
     fun startBackendMonitoring() {
-        backendHealthCoordinator.start(viewModelScope)
+        backendHealthCoordinator.start(viewModelScope) { mapStyleRendererHealthReporter.requestRecovery() }
     }
 
     /**
@@ -358,6 +377,7 @@ constructor(
      * Cancels the pending countdown and probes every service immediately.
      */
     fun retryNow() {
+        requestMapOperationRecovery()
         backendHealthCoordinator.retryNow(viewModelScope)
     }
 
@@ -387,6 +407,7 @@ constructor(
                 actorTransition.unlock()
                 return@launch
             }
+            clearActivityAdmissionIssue()
             val previousState = _uiState.value
             _uiState.value = MapUiState.Loading
             try {
@@ -414,11 +435,17 @@ constructor(
             is DataResult.Success -> triggerOngoingState(result.data)
             is DataResult.Error -> {
                 if (!isAlreadyActiveElsewhere(organizer.id, targetActivityId = null)) {
+                    currentCoroutineContext().ensureActive()
                     backendHealthCoordinator.recheckNow(viewModelScope)
-                    _uiState.value = MapUiState.Error(result.message)
+                    _uiState.value = MapUiState.Error(
+                        result.admissionMessage("Couldn't start the activity. Try again."),
+                    )
+                    if (result.code == DataErrorCode.ACTIVITY_START_UNAVAILABLE) {
+                        mutableActivityAdmissionIssue.value = ActivityAdmissionIssue.START_UNAVAILABLE
+                    }
                 }
             }
-            is DataResult.NotFound -> _uiState.value = MapUiState.Error("Activity ${result.id} not found")
+            is DataResult.NotFound -> _uiState.value = MapUiState.Error("Activity not found")
         }
     }
 
@@ -436,8 +463,8 @@ constructor(
     }
 
     private suspend fun handleStartActivityFailure(failure: Throwable, previousState: MapUiState) {
-        val message = failure.message ?: "Failed to start an activity"
-        Log.e("MapViewModel", message, failure)
+        val message = "Couldn't start the activity. Try again."
+        Log.w("MapViewModel", "Start activity failed: ${failure::class.simpleName}")
         val organizerId = (_currentUser.value as? User.RegisteredUser)?.id
         if (organizerId != null && isAlreadyActiveElsewhere(organizerId, targetActivityId = null)) return
         _uiState.value = if (reportBackendFailure(failure)) previousState else MapUiState.Error(message)
@@ -502,7 +529,10 @@ constructor(
 
     private suspend fun applySignInResult(result: SignInResult, retry: () -> Unit): Boolean = when (result) {
         is SignInResult.Success -> {
-            if (_currentUser.value?.id != result.user.id) identityGeneration++
+            if (_currentUser.value?.id != result.user.id) {
+                identityGeneration++
+                clearActivityAdmissionIssue()
+            }
             _currentUser.value = result.user
             _signInPresentation.value = null
             val active = findOngoingActivity(result.user)
@@ -637,6 +667,7 @@ constructor(
         identityGeneration++
         initialRestorePending = true
         initialRestoreSettled.value = false
+        clearActivityAdmissionIssue()
         _currentUser.value = null
         _signInPresentation.value = null
         val operations = actorOperations.children.filter { it !== exempt }.toList()
@@ -685,6 +716,7 @@ constructor(
                 }
             },
             onCancel = {},
+            isIdentityRecovery = true,
         )
     }
 
@@ -730,12 +762,12 @@ constructor(
                     is DataResult.Error -> {
                         if (!isAlreadyActiveElsewhere(user.id, targetActivityId = activityId)) {
                             backendHealthCoordinator.recheckNow(viewModelScope)
-                            _uiState.value = MapUiState.Error(result.message)
+                            _uiState.value = MapUiState.Error(
+                                result.admissionMessage("Couldn't join the activity. Try again."),
+                            )
                         }
                     }
-                    is DataResult.NotFound ->
-                        _uiState.value =
-                            MapUiState.Error("Activity ${result.id} not found")
+                    is DataResult.NotFound -> _uiState.value = MapUiState.Error("Activity not found")
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -1191,12 +1223,18 @@ sealed interface MapUiState {
         val message: String,
     ) : MapUiState
 
-    class RecoverableError(
+    class RecoverableError internal constructor(
         val message: String,
         val onRetry: () -> Unit,
         val onCancel: () -> Unit,
-    ) : MapUiState
+        internal val isIdentityRecovery: Boolean,
+    ) : MapUiState {
+        constructor(message: String, onRetry: () -> Unit, onCancel: () -> Unit) :
+            this(message, onRetry, onCancel, isIdentityRecovery = false)
+    }
 }
+
+private fun DataResult.Error.admissionMessage(fallback: String): String = code?.activityMessage ?: fallback
 
 class SignInFailurePresentation(
     val reason: SignInFailureReason,

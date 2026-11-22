@@ -32,6 +32,7 @@ import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
@@ -91,7 +92,6 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TestName
 import org.junit.rules.TestRule
-import org.junit.runners.model.Statement
 import org.maplibre.android.MapLibre
 import org.maplibre.android.WellKnownTileServer
 import org.maplibre.android.geometry.LatLng
@@ -188,20 +188,7 @@ class FirebaseActorSignInTest {
     val hilt = HiltAndroidRule(this)
 
     @get:Rule(order = 1)
-    val permissions = TestRule { base, description ->
-        val grant = GrantPermissionRule.grant(*actorPermissions(description.methodName))
-        grant.apply(
-            object : Statement() {
-                override fun evaluate() {
-                    if (description.methodName == NOTIFICATION_DENIAL_TEST) {
-                        setNotificationPermissionDeniedByUser()
-                    }
-                    base.evaluate()
-                }
-            },
-            description,
-        )
-    }
+    val permissions: TestRule = GrantPermissionRule.grant(*actorPermissions())
 
     @get:Rule(order = 2)
     val compose = createEmptyComposeRule()
@@ -210,13 +197,13 @@ class FirebaseActorSignInTest {
     val testName = TestName()
     private var scenario: ActivityScenario<MainActivity>? = null
     private var mapScenario: ActivityScenario<HiltTestActivity>? = null
-    private var qrNotificationFlags = emptyList<String>()
+    private var notificationPermissionFlags = emptyList<String>()
     private lateinit var fixtureControlApp: FirebaseApp
     private lateinit var fixtureFunctions: FirebaseFunctions
 
     @Before
     fun launch() {
-        settleNotificationsForModernQrChecks()
+        settleNotificationPermissionForActor()
         hilt.inject()
         check(userRepository is FirebaseUserRepository)
         check(activityRepository is FirebaseActivityRepository)
@@ -247,14 +234,13 @@ class FirebaseActorSignInTest {
             FirebaseAuth.getInstance().currentUser?.let { Tasks.await(it.delete(), 15, TimeUnit.SECONDS) }
             FirebaseAuth.getInstance().signOut()
         } finally {
-            if (qrNotificationFlags.isNotEmpty()) {
+            if (notificationPermissionFlags.isNotEmpty()) {
                 val packageName = InstrumentationRegistry.getInstrumentation().targetContext.packageName
                 executeDeviceShell(
                     "pm clear-permission-flags $packageName ${Manifest.permission.POST_NOTIFICATIONS} " +
-                        qrNotificationFlags.joinToString(" "),
+                        notificationPermissionFlags.joinToString(" "),
                 )
             }
-            if (::fixtureControlApp.isInitialized) fixtureControlApp.delete()
             styleServer.close()
             styleThread.join(5_000)
         }
@@ -530,7 +516,6 @@ class FirebaseActorSignInTest {
             assertEquals(activityBefore, activityData(organizer))
         } finally {
             peerAuth.currentUser?.let { runCatching { Tasks.await(it.delete(), 15, TimeUnit.SECONDS) } }
-            peerApp.delete()
             organizer.close()
         }
     }
@@ -551,7 +536,7 @@ class FirebaseActorSignInTest {
             controlledLocation.requestCount.get() > providerRequestsBeforeFailure
         }
         waitForText("Location provider is unavailable.")
-        waitFor("map_state_recoverable_error")
+        compose.onNodeWithText("Try again").assertIsDisplayed()
     }
 
     @Test
@@ -692,7 +677,6 @@ class FirebaseActorSignInTest {
             mapScenario?.close()
             mapScenario = null
             organizerAuth.currentUser?.let { Tasks.await(it.delete(), 15, TimeUnit.SECONDS) }
-            fixtureApp.delete()
         }
     }
 
@@ -1003,14 +987,6 @@ class FirebaseActorSignInTest {
             !hasText("Service unavailable")
     }
 
-    private fun setNotificationPermissionDeniedByUser() {
-        val packageName = InstrumentationRegistry.getInstrumentation().targetContext.packageName
-        executeDeviceShell("pm revoke $packageName ${Manifest.permission.POST_NOTIFICATIONS}")
-        executeDeviceShell(
-            "pm set-permission-flags $packageName ${Manifest.permission.POST_NOTIFICATIONS} user-set user-fixed",
-        )
-    }
-
     private fun clearNotificationPermissionUserDecision() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
         val packageName = InstrumentationRegistry.getInstrumentation().targetContext.packageName
@@ -1049,6 +1025,9 @@ class FirebaseActorSignInTest {
         return response.data as? Map<*, *> ?: emptyMap<String, Any?>()
     }
 
+    // Secondary apps remain registered until the instrumentation process exits. Firebase
+    // Functions can enqueue later Installations ID work after a callable completes, so
+    // deleting an app during per-case teardown can crash a subsequent test on that executor.
     private fun newFirebaseApp(role: String): FirebaseApp = FirebaseApp.initializeApp(
         ApplicationProvider.getApplicationContext(),
         FirebaseOptions.Builder().setProjectId("demo-itur")
@@ -1122,28 +1101,26 @@ class FirebaseActorSignInTest {
         instrumentation.uiAutomation.grantRuntimePermission(packageName, Manifest.permission.ACCESS_FINE_LOCATION)
     }
 
-    private fun settleNotificationsForModernQrChecks() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-            testName.methodName !in MODERN_QR_CHECKS
-        ) {
-            return
-        }
+    private fun settleNotificationPermissionForActor() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val permission = Manifest.permission.POST_NOTIFICATIONS
-        if (ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED) return
+        check(ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_DENIED) {
+            "Actor package must start with notification permission denied"
+        }
 
         fun permissionState(): String = executeDeviceShell("dumpsys package ${context.packageName}")
             .lineSequence()
             .first { "$permission: granted=false" in it }
 
         val priorState = permissionState()
-        qrNotificationFlags = listOf("user-set", "user-fixed").filterNot {
+        notificationPermissionFlags = listOf("user-set", "user-fixed").filterNot {
             it.replace('-', '_').uppercase() in priorState
         }
-        if (qrNotificationFlags.isNotEmpty()) {
+        if (notificationPermissionFlags.isNotEmpty()) {
             executeDeviceShell(
                 "pm set-permission-flags ${context.packageName} $permission " +
-                    qrNotificationFlags.joinToString(" "),
+                    notificationPermissionFlags.joinToString(" "),
             )
         }
         val settledState = permissionState()
@@ -1185,7 +1162,6 @@ class FirebaseActorSignInTest {
             )
         } finally {
             auth.currentUser?.let { runCatching { Tasks.await(it.delete(), 15, TimeUnit.SECONDS) } }
-            app.delete()
         }
     }
 
@@ -1232,10 +1208,6 @@ class FirebaseActorSignInTest {
 }
 
 private const val ACTOR_BROADCAST_POLL_INTERVAL_MS = 100L
-private val MODERN_QR_CHECKS = setOf(
-    "authenticationLossMakesAnOtherwiseValidQrJoinDenied",
-    "missingActivityQrShowsTheProductionNotFoundOutcome",
-)
 
 private data class ActorCameraSnapshot(
     val latitude: Double,
@@ -1263,7 +1235,6 @@ private data class OrganizerFixture(
 ) {
     fun close() {
         auth.currentUser?.let { runCatching { Tasks.await(it.delete(), 15, TimeUnit.SECONDS) } }
-        app.delete()
     }
 }
 
@@ -1292,13 +1263,8 @@ class ActorLocationClient : LocationClient {
     }
 }
 
-private const val NOTIFICATION_DENIAL_TEST = "notificationPermissionDenialKeepsTheInAppBroadcast"
-
-private fun actorPermissions(methodName: String?): Array<String> = buildList {
+private fun actorPermissions(): Array<String> = buildList {
     add(Manifest.permission.ACCESS_FINE_LOCATION)
     add(Manifest.permission.ACCESS_COARSE_LOCATION)
     add(Manifest.permission.CAMERA)
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && methodName != NOTIFICATION_DENIAL_TEST) {
-        add(Manifest.permission.POST_NOTIFICATIONS)
-    }
 }.toTypedArray()

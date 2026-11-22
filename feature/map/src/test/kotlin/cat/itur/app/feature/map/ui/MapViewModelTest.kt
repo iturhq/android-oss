@@ -12,6 +12,7 @@ import cat.itur.app.core.data.health.BackendHealthCheck
 import cat.itur.app.core.data.health.BackendService
 import cat.itur.app.core.data.repository.ActivityFilter
 import cat.itur.app.core.data.repository.ActivityRepository
+import cat.itur.app.core.data.repository.DataErrorCode
 import cat.itur.app.core.data.repository.DataResult
 import cat.itur.app.core.data.repository.FakeActivityRepository
 import cat.itur.app.core.data.repository.FakeLocationRepository
@@ -247,6 +248,39 @@ class MapViewModelTest {
 
         assertEquals(PARTICIPANT_ACTIVITY.id, vm.ongoingActivityId.value)
         coVerify(exactly = 0) { activityRepo.getActivities(any()) }
+    }
+
+    @Test
+    fun `failed startup identity stays unavailable through retries until an authenticated session resolves`() = runTest {
+        val repository = mockk<UserRepository>(relaxed = true)
+        val activities = mockk<ActivityRepository>(relaxed = true)
+        coEvery { repository.getCurrentUser() } throws IllegalStateException("auth unavailable")
+        val vm = viewModel(activityRepo = activities, userRepo = repository)
+        runCurrent()
+
+        val initial = assertIs<MapUiState.RecoverableError>(vm.uiState.value)
+        assertTrue(initial.isIdentityRecovery)
+        initial.onCancel()
+        initial.onRetry()
+        runCurrent()
+
+        val retry = assertIs<MapUiState.RecoverableError>(vm.uiState.value)
+        assertTrue(retry.isIdentityRecovery)
+        assertNull(vm.currentUser.value)
+        assertNull(vm.ongoingActivityId.value)
+        coVerify(exactly = 0) { activities.getActiveActivityId(any()) }
+
+        val recovered = User.AnonymousUser(UserId("restored-firebase-user"))
+        coEvery { repository.getCurrentUser() } returns recovered
+        coEvery { activities.getActiveActivityId(recovered.id) } returns DataResult.Success(null)
+        coEvery { activities.getActivities(any()) } returns DataResult.Success(emptyList())
+        retry.onRetry()
+        runCurrent()
+
+        assertEquals(recovered, vm.currentUser.value)
+        assertIs<MapUiState.Idle>(vm.uiState.value)
+        coVerify(exactly = 1) { activities.getActiveActivityId(recovered.id) }
+        coVerify(exactly = 0) { repository.signOut() }
     }
 
     @Test
@@ -2472,12 +2506,13 @@ class MapViewModelTest {
     // --- startActivity failure ---
 
     @Test
-    fun `GIVEN the backend rejects activity creation WHEN starting an activity THEN uiState becomes Error`() {
+    fun `untyped backend creation errors use safe normal-map copy`() {
         runTest {
             val activityRepo = mockk<ActivityRepository>()
             coEvery { activityRepo.getActivities(any()) } returns DataResult.Success(emptyList())
             coEvery { activityRepo.getActiveActivityId(any()) } returns DataResult.Success(null)
-            coEvery { activityRepo.createActivity(TestFixtures.ORGANIZER_ID) } returns DataResult.Error("quota exceeded")
+            coEvery { activityRepo.createActivity(TestFixtures.ORGANIZER_ID) } returns
+                DataResult.Error("UNAVAILABLE: internal repository detail")
 
             val vm = viewModel(activityRepo = activityRepo)
             runCurrent()
@@ -2485,8 +2520,70 @@ class MapViewModelTest {
             runCurrent()
 
             val state = assertIs<MapUiState.Error>(vm.uiState.value)
-            assertEquals("quota exceeded", state.message)
+            assertEquals("Couldn't start the activity. Try again.", state.message)
+            assertNull(vm.activityAdmissionIssue.value)
         }
+    }
+
+    @Test
+    fun `typed start limit rejection uses fixed business copy`() = runTest {
+        val activityRepo = mockk<ActivityRepository>()
+        coEvery { activityRepo.getActivities(any()) } returns DataResult.Success(emptyList())
+        coEvery { activityRepo.getActiveActivityId(any()) } returns DataResult.Success(null)
+        coEvery { activityRepo.createActivity(TestFixtures.ORGANIZER_ID) } returns
+            DataResult.Error("Internal detail", DataErrorCode.ACTIVITY_START_LIMIT_REACHED)
+        val vm = viewModel(activityRepo = activityRepo)
+
+        vm.startActivity(context)
+        runCurrent()
+
+        assertEquals("Activity start limit reached.", assertIs<MapUiState.Error>(vm.uiState.value).message)
+        assertNull(vm.activityAdmissionIssue.value)
+    }
+
+    @Test
+    fun `typed start outage survives snackbar reset and clears explicitly or on identity loss`() = runTest {
+        val activityRepo = mockk<ActivityRepository>()
+        coEvery { activityRepo.getActivities(any()) } returns DataResult.Success(emptyList())
+        coEvery { activityRepo.getActiveActivityId(any()) } returns DataResult.Success(null)
+        coEvery { activityRepo.createActivity(TestFixtures.ORGANIZER_ID) } returns
+            DataResult.Error("Internal detail", DataErrorCode.ACTIVITY_START_UNAVAILABLE)
+        val vm = viewModel(activityRepo = activityRepo)
+
+        vm.startActivity(context)
+        runCurrent()
+        assertEquals("Couldn't start the activity. Try again.", assertIs<MapUiState.Error>(vm.uiState.value).message)
+        vm.triggerIdleState()
+        assertEquals(ActivityAdmissionIssue.START_UNAVAILABLE, vm.activityAdmissionIssue.value)
+        vm.clearActivityAdmissionIssue()
+        assertNull(vm.activityAdmissionIssue.value)
+
+        vm.startActivity(context)
+        runCurrent()
+        assertEquals(ActivityAdmissionIssue.START_UNAVAILABLE, vm.activityAdmissionIssue.value)
+        vm.onExternalIdentityLoss()
+        assertNull(vm.activityAdmissionIssue.value)
+    }
+
+    @Test
+    fun `join failure and not found use safe normal-map copy`() = runTest {
+        val activityRepo = mockk<ActivityRepository>()
+        coEvery { activityRepo.getActivities(any()) } returns DataResult.Success(emptyList())
+        coEvery { activityRepo.getActiveActivityId(any()) } returns DataResult.Success(null)
+        coEvery { activityRepo.addParticipant(TestFixtures.ONGOING_ACTIVITY_ID, UserId("2")) } returns
+            DataResult.Error("INTERNAL: transport detail") andThen DataResult.NotFound("private-activity-id")
+        val vm = viewModel(activityRepo = activityRepo)
+        vm.signIn(context)
+
+        vm.joinActivity(TestFixtures.ONGOING_ACTIVITY_ID, context)
+        runCurrent()
+
+        assertEquals("Couldn't join the activity. Try again.", assertIs<MapUiState.Error>(vm.uiState.value).message)
+
+        vm.joinActivity(TestFixtures.ONGOING_ACTIVITY_ID, context)
+        runCurrent()
+
+        assertEquals("Activity not found", assertIs<MapUiState.Error>(vm.uiState.value).message)
     }
 
     @Test
@@ -2525,7 +2622,7 @@ class MapViewModelTest {
         vm.startActivity(context)
         runCurrent()
 
-        assertEquals("Activity created-activity not found", assertIs<MapUiState.Error>(vm.uiState.value).message)
+        assertEquals("Activity not found", assertIs<MapUiState.Error>(vm.uiState.value).message)
     }
 
     @Test
@@ -2540,7 +2637,7 @@ class MapViewModelTest {
         vm.startActivity(context)
         runCurrent()
 
-        assertEquals("create failed", assertIs<MapUiState.Error>(vm.uiState.value).message)
+        assertEquals("Couldn't start the activity. Try again.", assertIs<MapUiState.Error>(vm.uiState.value).message)
     }
 
     @Test

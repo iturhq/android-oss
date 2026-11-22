@@ -33,14 +33,16 @@ class MapStyleHealthIntegrationTest {
         val coordinator = BackendHealthRecoveryCoordinator(setOf(check))
         val renderer = MapStyleRendererHealthReporter(Lazy { coordinator })
 
-        coordinator.start(this)
+        coordinator.start(this) { renderer.requestRecovery() }
         runCurrent()
         assertEquals(1, endpointProbes)
         assertEquals(BackendHealthStatus.UNAVAILABLE, coordinator.services.value.single().status)
+        assertEquals(MapOperationAvailability.Unobserved, renderer.availability.value)
 
         renderer.styleLoadFailed()
         runCurrent()
         assertEquals(BackendHealthStatus.UNAVAILABLE, coordinator.services.value.single().status)
+        assertEquals(MapOperationAvailability.Unavailable, renderer.availability.value)
 
         firstProbeCanComplete.complete(Unit)
         runCurrent()
@@ -51,11 +53,25 @@ class MapStyleHealthIntegrationTest {
         runCurrent()
         assertEquals(2, endpointProbes)
         assertEquals(BackendHealthStatus.DEGRADED, coordinator.services.value.single().status)
+        assertEquals(MapOperationAvailability.Unavailable, renderer.availability.value)
+        assertEquals(1L, renderer.renderGeneration.value)
         assertEquals(10, coordinator.retryCountdown.value)
 
-        renderer.styleLoadSucceeded()
+        advanceTimeBy(10_001L)
+        runCurrent()
+        assertEquals(3, endpointProbes)
+        assertEquals(1L, renderer.renderGeneration.value)
+
+        renderer.styleLoadFailed(1L)
+        advanceTimeBy(20_001L)
+        runCurrent()
+        assertEquals(4, endpointProbes)
+        assertEquals(2L, renderer.renderGeneration.value)
+
+        renderer.styleLoadSucceeded(2L)
         runCurrent()
         assertEquals(BackendHealthStatus.WORKING, coordinator.services.value.single().status)
+        assertEquals(MapOperationAvailability.Available, renderer.availability.value)
         assertNull(coordinator.retryCountdown.value)
         coordinator.stop()
     }
