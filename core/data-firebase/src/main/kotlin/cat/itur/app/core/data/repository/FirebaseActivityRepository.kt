@@ -550,6 +550,7 @@ private fun IturActivityDTO.withDocumentId(documentId: String): IturActivityDTO 
 private fun IturActivityDTO.toDomain(
     canonicalState: CanonicalParticipantState = CanonicalParticipantState(),
 ): IturActivity {
+    val activityStatus = IturActivityStatus.valueOf(status)
     val organizerUserId = UserId(organizerId)
     val participantUserIds = (
         listOf(organizerId) + participantIds + canonicalState.memberIds
@@ -558,16 +559,22 @@ private fun IturActivityDTO.toDomain(
         .distinct()
         .map(::UserId)
     val signalEligibleIds = participantUserIds.toSet() - organizerUserId
-    val signals = attentionRequests
-        .map { UserId(it) }
-        .filter { it in signalEligibleIds }
-        .associateWith { ParticipantSignal.NEEDS_HELP }
-        .toMutableMap()
-    signals.applyLegacySignals(participantSignals, signalEligibleIds)
-    signals.applyCanonicalSignals(canonicalState.signals, signalEligibleIds)
+    val signals = if (activityStatus.isTerminal()) {
+        mutableMapOf()
+    } else {
+        attentionRequests
+            .map { UserId(it) }
+            .filter { it in signalEligibleIds }
+            .associateWith { ParticipantSignal.NEEDS_HELP }
+            .toMutableMap()
+            .also { activeSignals ->
+                activeSignals.applyLegacySignals(participantSignals, signalEligibleIds)
+                activeSignals.applyCanonicalSignals(canonicalState.signals, signalEligibleIds)
+            }
+    }
     return IturActivity(
         id = IturActivityId(id),
-        status = IturActivityStatus.valueOf(status),
+        status = activityStatus,
         organizerId = organizerUserId,
         participantIds = participantUserIds,
         createdOn = createdOn,

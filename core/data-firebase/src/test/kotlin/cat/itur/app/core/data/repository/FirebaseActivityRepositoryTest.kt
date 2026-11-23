@@ -1154,6 +1154,38 @@ class FirebaseActivityRepositoryTest {
     }
 
     @Test
+    fun `GIVEN terminal activity with legacy and canonical signals WHEN hydrating THEN no signal is exposed`() = runBlocking {
+        listOf(IturActivityStatus.FINISHED, IturActivityStatus.CANCELLED).forEach { terminalStatus ->
+            val docRef = mockk<DocumentReference>()
+            every { activitiesCollection.document(ACTIVITY_ID.value) } returns docRef
+            every { docRef.get() } returns successfulTask(
+                mockk {
+                    every { exists() } returns true
+                    every { toObject(IturActivityDTO::class.java) } returns ACTIVITY_DTO.copy(
+                        status = terminalStatus.name,
+                        participantSignals = mapOf(PARTICIPANT_ID.value to ParticipantSignal.DELAYED.name),
+                        attentionRequests = listOf(PARTICIPANT_ID.value),
+                    )
+                },
+            )
+            val hydratedRepository = FirebaseActivityRepository(
+                firestore,
+                mockk<BackendHealthReporter>(relaxed = true),
+                transactionExecutor,
+                admissionGateway,
+            ) {
+                CanonicalParticipantState(
+                    signals = mapOf(PARTICIPANT_ID.value to ParticipantSignal.NEEDS_HELP.name),
+                )
+            }
+
+            val result = hydratedRepository.getActivity(ACTIVITY_ID)
+
+            assertTrue(assertIs<DataResult.Success<IturActivity>>(result).data.participantSignals.isEmpty())
+        }
+    }
+
+    @Test
     fun `GIVEN canonical signal state for a non-member WHEN hydrating THEN it is not exposed`() = runBlocking {
         val departedParticipant = UserId("departedParticipant")
         val docRef = mockk<DocumentReference>()
