@@ -662,7 +662,7 @@ class FirebaseActivityRepositoryTest {
     }
 
     @Test
-    fun `GIVEN a terminal status WHEN updating THEN finishedOn is also set`() = runBlocking {
+    fun `GIVEN a terminal status WHEN updating THEN only rule-authorized fields are changed`() = runBlocking {
         val docRef = mockk<DocumentReference>()
         val organizerRef = mockk<DocumentReference>()
         val participantRef = mockk<DocumentReference>()
@@ -681,12 +681,7 @@ class FirebaseActivityRepositoryTest {
         val result = repository.updateActivityStatus(ACTIVITY_ID, IturActivityStatus.FINISHED)
 
         assertIs<DataResult.Success<IturActivity>>(result)
-        assertEquals(
-            setOf("status", "finishedOn", "participantSignals", "attentionRequests"),
-            updates.captured.keys,
-        )
-        assertEquals(emptyMap<String, String>(), updates.captured["participantSignals"])
-        assertEquals(emptyList<String>(), updates.captured["attentionRequests"])
+        assertEquals(setOf("status", "finishedOn"), updates.captured.keys)
     }
 
     @Test

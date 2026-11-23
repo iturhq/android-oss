@@ -431,8 +431,6 @@ private constructor(
     private fun statusUpdates(newStatus: IturActivityStatus): Map<String, Any> = mutableMapOf<String, Any>("status" to newStatus.name).apply {
         if (newStatus.isTerminal()) {
             this["finishedOn"] = FieldValue.serverTimestamp()
-            this["participantSignals"] = emptyMap<String, String>()
-            this["attentionRequests"] = emptyList<String>()
         }
     }
 
