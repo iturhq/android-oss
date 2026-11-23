@@ -23,6 +23,7 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.Transaction
+import com.google.firebase.firestore.TransactionOptions
 import com.google.firebase.functions.FirebaseFunctions
 import dagger.Lazy
 import kotlinx.coroutines.Dispatchers
@@ -37,6 +38,7 @@ private const val ACTIVE_ACTIVITY_ID = "activeActivityId"
 private const val PARTICIPANTS = "participants"
 private const val PARTICIPANT_SIGNALS = "participantSignals"
 private const val SIGNAL = "signal"
+private const val FIRESTORE_TRANSACTION_MAX_ATTEMPTS = 1
 
 class FirebaseActivityRepository
 private constructor(
@@ -472,8 +474,13 @@ internal interface FirestoreTransactionExecutor {
 private class FirebaseFirestoreTransactionExecutor(
     private val firestore: FirebaseFirestore,
 ) : FirestoreTransactionExecutor {
+    private val options = TransactionOptions.Builder()
+        // Product recovery owns the visible, bounded backoff. Do not add a second hidden retry loop.
+        .setMaxAttempts(FIRESTORE_TRANSACTION_MAX_ATTEMPTS)
+        .build()
+
     @Suppress("MaxLineLength")
-    override suspend fun <T> run(operation: (Transaction) -> T): T = firestore.runTransaction(Transaction.Function(operation)).await()
+    override suspend fun <T> run(operation: (Transaction) -> T): T = firestore.runTransaction(options, Transaction.Function(operation)).await()
 }
 
 private class FirebaseParticipantSignalRepository(

@@ -26,6 +26,7 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.QuerySnapshot
 import com.google.firebase.firestore.Transaction
+import com.google.firebase.firestore.TransactionOptions
 import com.google.firebase.functions.FirebaseFunctions
 import com.google.firebase.functions.HttpsCallableReference
 import com.google.firebase.functions.HttpsCallableResult
@@ -161,15 +162,19 @@ class FirebaseActivityRepositoryTest {
     @Test
     fun `GIVEN the production Firestore adapters WHEN changing status THEN their transaction result is mapped`() = runBlocking {
         val docRef = mockk<DocumentReference>()
+        val options = slot<TransactionOptions>()
         every { activitiesCollection.document(ACTIVITY_ID.value) } returns docRef
-        every { firestore.runTransaction<IturActivityDTO>(any()) } returns successfulTask(ACTIVITY_DTO)
+        every {
+            firestore.runTransaction<IturActivityDTO>(capture(options), any())
+        } returns successfulTask(ACTIVITY_DTO)
         val productionAdapterRepository =
             FirebaseActivityRepository(firestore, mockk<FirebaseFunctions>(relaxed = true))
 
         val result = productionAdapterRepository.updateActivityStatus(ACTIVITY_ID, IturActivityStatus.READY)
 
         assertEquals(ACTIVITY_ID, assertIs<DataResult.Success<IturActivity>>(result).data.id)
-        verify(exactly = 1) { firestore.runTransaction<IturActivityDTO>(any()) }
+        assertEquals(1, options.captured.maxAttempts)
+        verify(exactly = 1) { firestore.runTransaction<IturActivityDTO>(any<TransactionOptions>(), any()) }
     }
 
     @Test
@@ -217,7 +222,9 @@ class FirebaseActivityRepositoryTest {
     fun `GIVEN legacy convenience constructors WHEN changing status THEN they retain the production transaction wiring`() = runBlocking {
         val docRef = mockk<DocumentReference>()
         every { activitiesCollection.document(ACTIVITY_ID.value) } returns docRef
-        every { firestore.runTransaction<IturActivityDTO>(any()) } returns successfulTask(ACTIVITY_DTO)
+        every {
+            firestore.runTransaction<IturActivityDTO>(any<TransactionOptions>(), any())
+        } returns successfulTask(ACTIVITY_DTO)
         mockkObject(FirebaseFunctions.Companion)
         try {
             every { FirebaseFunctions.getInstance() } returns mockk(relaxed = true)
@@ -232,7 +239,7 @@ class FirebaseActivityRepositoryTest {
         } finally {
             unmockkObject(FirebaseFunctions.Companion)
         }
-        verify(exactly = 2) { firestore.runTransaction<IturActivityDTO>(any()) }
+        verify(exactly = 2) { firestore.runTransaction<IturActivityDTO>(any<TransactionOptions>(), any()) }
     }
 
     @Test
