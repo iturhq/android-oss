@@ -39,7 +39,17 @@ internal data class RecentLocation(
     val timeMillis: Long,
     val speedMetersPerSecond: Float?,
     val bearingDegrees: Float?,
-)
+) {
+    companion object {
+        fun from(location: Location): RecentLocation = RecentLocation(
+            latitude = location.latitude,
+            longitude = location.longitude,
+            timeMillis = location.time,
+            speedMetersPerSecond = location.speed.takeIf { location.hasSpeed() },
+            bearingDegrees = location.bearing.takeIf { location.hasBearing() },
+        )
+    }
+}
 
 internal data class MapPoint(val latitude: Double, val longitude: Double)
 
@@ -50,7 +60,7 @@ internal data class MapPoint(val latitude: Double, val longitude: Double)
 internal fun appendRecentLocation(
     history: List<RecentLocation>,
     location: Location,
-): List<RecentLocation> = appendRecentLocation(history, location.asRecentLocation())
+): List<RecentLocation> = appendRecentLocation(history, RecentLocation.from(location))
 
 internal fun appendRecentLocation(
     history: List<RecentLocation>,
@@ -143,12 +153,12 @@ internal fun zoomOnInitialLocation(map: MapLibreMap, location: Location) {
 internal fun zoomOnUser(
     map: MapLibreMap,
     location: Location,
-    recentLocations: List<RecentLocation> = listOf(location.asRecentLocation()),
+    recentLocations: List<RecentLocation> = listOf(RecentLocation.from(location)),
     viewportHeightPixels: Int = DEFAULT_VIEWPORT_HEIGHT_PIXELS,
     isDirectionOfTravel: Boolean = false,
 ) {
     Log.d("ZoomOnUser", "Zooming on user")
-    val currentLocation = location.asRecentLocation()
+    val currentLocation = RecentLocation.from(location)
     val locations = recentLocations.ifEmpty { listOf(currentLocation) }
     val framingDistance = selfFramingDistanceMeters(locations)
     val target = selfFramingTarget(currentLocation, locations, framingDistance, isDirectionOfTravel)
@@ -213,14 +223,6 @@ private fun recentAverageSpeedMetersPerSecond(locations: List<RecentLocation>): 
     val reportedSpeeds = recent.mapNotNull(RecentLocation::speedMetersPerSecond)
     return reportedSpeeds.average().takeUnless(Double::isNaN) ?: 0.0
 }
-
-private fun Location.asRecentLocation(): RecentLocation = RecentLocation(
-    latitude = latitude,
-    longitude = longitude,
-    timeMillis = time,
-    speedMetersPerSecond = speed.takeIf { hasSpeed() },
-    bearingDegrees = bearing.takeIf { hasBearing() },
-)
 
 private fun locationBearing(location: RecentLocation, recentLocations: List<RecentLocation>): Double? = when {
     location.bearingDegrees != null -> location.bearingDegrees.toDouble()
