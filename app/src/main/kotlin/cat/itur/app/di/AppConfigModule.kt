@@ -44,5 +44,6 @@ object AppConfigModule {
     )
 }
 
-internal fun mapStyleUrl(mapTilerApiKey: String): String =
-    "https://api.maptiler.com/maps/topo-v4/style.json?key=$mapTilerApiKey"
+internal fun mapStyleUrl(
+    mapTilerApiKey: String,
+): String = "https://api.maptiler.com/maps/topo-v4/style.json?key=$mapTilerApiKey"
