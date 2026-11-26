@@ -217,8 +217,15 @@ private constructor(
 
         return try {
             withContext(Dispatchers.IO) {
+                val canonicalMemberIds = if (newStatus == IturActivityStatus.FINISHED) {
+                    canonicalParticipantStateLoader(reference).memberIds.toList()
+                } else {
+                    emptyList()
+                }
                 val updated = backendHealthReporter.get().observeFirestoreMutation {
-                    transactionExecutor.run { transaction -> transaction.changeStatus(reference, id, newStatus) }
+                    transactionExecutor.run { transaction ->
+                        transaction.changeStatus(reference, id, newStatus, canonicalMemberIds)
+                    }
                 }
                 DataResult.Success(updated.toDomain())
             }
@@ -378,11 +385,12 @@ private constructor(
         reference: DocumentReference,
         activityId: IturActivityId,
         newStatus: IturActivityStatus,
+        canonicalMemberIds: List<String>,
     ): IturActivityDTO {
         val before = get(reference).toObject(IturActivityDTO::class.java)
             ?.withDocumentId(activityId.value)
             ?: error("Activity ${activityId.value} not found")
-        val transition = membershipTransition(before, newStatus)
+        val transition = membershipTransition(before, newStatus, canonicalMemberIds)
         val reservations = if (transition.entersOngoing) {
             readReservations(listOf(UserId(before.organizerId)))
         } else {
@@ -400,6 +408,7 @@ private constructor(
     private fun membershipTransition(
         before: IturActivityDTO,
         newStatus: IturActivityStatus,
+        canonicalMemberIds: List<String> = emptyList(),
     ): MembershipTransition {
         val wasOngoing = before.status == IturActivityStatus.ONGOING.name
         val willBeOngoing = newStatus == IturActivityStatus.ONGOING
@@ -407,7 +416,7 @@ private constructor(
             !wasOngoing && willBeOngoing ->
                 (listOf(before.organizerId) + before.participantIds).distinct().map(::UserId)
             wasOngoing && !willBeOngoing ->
-                (listOf(before.organizerId) + before.participantIds).distinct().map(::UserId)
+                (listOf(before.organizerId) + before.participantIds + canonicalMemberIds).distinct().map(::UserId)
             else -> emptyList()
         }
         return MembershipTransition(members, !wasOngoing && willBeOngoing, wasOngoing && !willBeOngoing)

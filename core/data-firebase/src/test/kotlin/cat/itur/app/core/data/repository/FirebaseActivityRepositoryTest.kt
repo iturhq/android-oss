@@ -685,6 +685,36 @@ class FirebaseActivityRepositoryTest {
     }
 
     @Test
+    fun `GIVEN a canonical-only member WHEN finishing THEN their reservation is cleared`() = runBlocking {
+        val canonicalMember = UserId("canonicalMember")
+        val docRef = mockk<DocumentReference>()
+        val organizerRef = mockk<DocumentReference>()
+        val canonicalMemberRef = mockk<DocumentReference>()
+        every { activitiesCollection.document(ACTIVITY_ID.value) } returns docRef
+        every { usersCollection.document(ORGANIZER_ID.value) } returns organizerRef
+        every { usersCollection.document(canonicalMember.value) } returns canonicalMemberRef
+        every { transaction.get(docRef) } returns activityDocument(
+            dto = ACTIVITY_DTO.copy(participantIds = listOf(ORGANIZER_ID.value)),
+        )
+        every { transaction.get(organizerRef) } returns reservationSnapshot(ACTIVITY_ID.value)
+        every { transaction.get(canonicalMemberRef) } returns reservationSnapshot(ACTIVITY_ID.value)
+        every { transaction.update(any<DocumentReference>(), any<Map<String, Any>>()) } returns transaction
+        every { transaction.update(any<DocumentReference>(), any<String>(), any(), *anyVararg()) } returns transaction
+
+        val repositoryWithCanonicalMember = FirebaseActivityRepository(
+            firestore,
+            mockk<BackendHealthReporter>(relaxed = true),
+            transactionExecutor,
+            admissionGateway,
+        ) { CanonicalParticipantState(memberIds = setOf(canonicalMember.value)) }
+
+        val result = repositoryWithCanonicalMember.updateActivityStatus(ACTIVITY_ID, IturActivityStatus.FINISHED)
+
+        assertIs<DataResult.Success<IturActivity>>(result)
+        verify { transaction.update(canonicalMemberRef, "activeActivityId", null) }
+    }
+
+    @Test
     fun `GIVEN a ready activity WHEN starting THEN trusted admission is used and the result is refreshed`() = runBlocking {
         val docRef = mockk<DocumentReference>()
         every { activitiesCollection.document(ACTIVITY_ID.value) } returns docRef
