@@ -11,6 +11,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import cat.itur.app.core.data.health.FirestoreBackendHealthCheck
 import cat.itur.app.core.domain.id.UserId
 import cat.itur.app.core.model.IturActivity
+import cat.itur.app.core.model.IturActivityStatus
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
 import com.google.firebase.auth.FirebaseAuth
@@ -65,6 +66,34 @@ class FirebaseActivityRepositoryEmulatorContractTest {
         assertEquals(
             created.id,
             participant.repository.removeParticipant(created.id, participant.userId).requireSuccess().id,
+        )
+    }
+
+    @Test
+    fun organizerFinishClearsCanonicalOnlyParticipantReservation() = runBlocking {
+        val arguments = InstrumentationRegistry.getArguments()
+        assumeTrue(arguments.getString(ENABLED_ARGUMENT) == "true")
+        val host = arguments.getString(HOST_ARGUMENT) ?: DEFAULT_HOST
+        val authPort = arguments.intArgument(AUTH_PORT_ARGUMENT, DEFAULT_AUTH_PORT)
+        val firestorePort = arguments.intArgument(FIRESTORE_PORT_ARGUMENT, DEFAULT_FIRESTORE_PORT)
+        val functionsPort = arguments.intArgument(FUNCTIONS_PORT_ARGUMENT, DEFAULT_FUNCTIONS_PORT)
+        val organizer = adapter("finish-organizer", host, authPort, firestorePort, functionsPort)
+        val participant = adapter("finish-participant", host, authPort, firestorePort, functionsPort)
+
+        val activity = organizer.repository.createActivity(organizer.userId).requireSuccess()
+        participant.repository.addParticipant(activity.id, participant.userId).requireSuccess()
+
+        assertEquals(
+            activity.id.value,
+            participant.firestore.collection(FirestoreCollections.USERS).document(participant.userId.value)
+                .get().await().getString("activeActivityId"),
+        )
+        organizer.repository.updateActivityStatus(activity.id, IturActivityStatus.FINISHED).requireSuccess()
+
+        assertEquals(
+            null,
+            participant.firestore.collection(FirestoreCollections.USERS).document(participant.userId.value)
+                .get().await().getString("activeActivityId"),
         )
     }
 
