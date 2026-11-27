@@ -117,9 +117,29 @@ The `local` flavour connects to the Firebase Emulator Suite for full-system test
 # Unit tests
 ./gradlew test
 
-# Instrumented tests (requires a connected device or emulator)
+# All instrumented tests (requires a connected device or emulator)
 ./gradlew connectedAndroidTest
 ```
+
+### CI smoke and aplec-lab1 full suite
+
+The `map-screen-instrumented-tests` CI job runs only
+`cat.itur.app.feature.map.MapScreenTest` through
+`:feature:map:connectedDebugAndroidTest`. It is the per-PR smoke check.
+
+Every instrumented test is assigned to the full-suite lab bundle. From a clean,
+committed checkout, push and run it on `aplec-lab1` with the shared lab's
+`remote.sh` client:
+
+```bash
+hosts/aplec-lab1/remote.sh bundle /path/to/android-oss <40-hex-revision>
+hosts/aplec-lab1/remote.sh run \
+  /srv/lab/bundles/android-oss-<40-hex-revision> integration
+```
+
+The bundle runs `connectedAndroidTest` against its one run-owned API 35 emulator
+and records the Gradle transcript plus a suite assertion in the retained lab
+result. It is used when Android changes need requalification, not for every PR.
 
 ## Code style
 

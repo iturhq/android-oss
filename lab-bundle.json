@@ -1,0 +1,22 @@
+{
+  "schema": "aplec-lab/bundle/v1",
+  "id": "itur-android-oss-instrumented",
+  "owner": "android-oss",
+  "description": "Run the complete Android OSS instrumented coverage suite on a pinned aplec-lab1 emulator.",
+  "compose": ["lab/soak-d305/compose.yaml"],
+  "services": ["ready"],
+  "mode": "task",
+  "entrypoint": "ready",
+  "android": {
+    "count": 1,
+    "emulatorRevision": "37.3.10",
+    "systemImage": "system-images;android-35;google_apis;x86_64",
+    "systemImageRevision": "9",
+    "device": "pixel_2",
+    "bootTimeout": "5m"
+  },
+  "hooks": { "verify": "lab/soak-d305/verify-full-suite.sh" },
+  "profiles": {
+    "integration": { "duration": "2h", "cpus": 6, "memory": "12G", "disk": "30G", "telemetry": "2G" }
+  }
+}
