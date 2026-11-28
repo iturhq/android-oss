@@ -7,7 +7,9 @@ package cat.itur.app
 
 import android.Manifest
 import android.os.Build
-import androidx.test.ext.junit.rules.ActivityScenarioRule
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
 import androidx.test.uiautomator.By
@@ -38,19 +40,18 @@ class AppSurfaceTest {
     }
 
     @get:Rule(order = 2)
-    val activityRule = ActivityScenarioRule(MainActivity::class.java)
+    val composeRule = createAndroidComposeRule<MainActivity>()
 
     @Test
     fun applicationStartsAtTheMapRouteAndShowsItsLicenseAction() {
         assertEquals("map", IturDestinations.MAP_ROUTE)
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val targetPackage = instrumentation.targetContext.packageName
-        val description = instrumentation.targetContext.getString(R.string.open_source_licenses)
         val device = UiDevice.getInstance(instrumentation)
         assertTrue(device.wait(Until.hasObject(By.pkg(targetPackage).depth(0)), 10_000))
         assertEquals(targetPackage, device.currentPackageName)
-        assertTrue(device.wait(Until.hasObject(By.desc(description)), 10_000))
-        println("foregroundPackage=$targetPackage licenseAction=$description")
+        composeRule.onNodeWithTag("oss_licenses_button").assertIsDisplayed()
+        println("foregroundPackage=$targetPackage licenseAction=oss_licenses_button")
     }
 
     @Test
