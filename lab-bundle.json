@@ -15,7 +15,10 @@
     "device": "pixel_2",
     "bootTimeout": "5m"
   },
-  "hooks": { "verify": "lab/soak-d305/verify-full-suite.sh" },
+  "hooks": {
+    "prepare": "lab/soak-d305/prepare.sh",
+    "verify": "lab/soak-d305/verify-full-suite.sh"
+  },
   "profiles": {
     "integration": { "duration": "2h", "cpus": 6, "memory": "12G", "disk": "30G", "telemetry": "2G" }
   }
