@@ -9,9 +9,11 @@ import android.Manifest
 import android.content.Context
 import android.os.SystemClock
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -409,37 +411,20 @@ class MapScreenTest {
     }
 
     private fun renderedContrastRatio(tag: String): Double {
-        val bounds = boundsOf(tag, useUnmergedTree = true)
-        val contentOffset = IntArray(2).also { offset ->
-            composeRule.activity.findViewById<android.view.View>(android.R.id.content)
-                .getLocationOnScreen(offset)
-        }
-        val screenBounds = Rect(
-            left = bounds.left + contentOffset[0],
-            top = bounds.top + contentOffset[1],
-            right = bounds.right + contentOffset[0],
-            bottom = bounds.bottom + contentOffset[1],
-        )
         composeRule.waitForIdle()
         SystemClock.sleep(250)
-        val screenshot = checkNotNull(
-            InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot(),
-        )
+        val screenshot = composeRule.onNodeWithTag(tag, useUnmergedTree = true)
+            .captureToImage()
+            .asAndroidBitmap()
         return try {
             val luminances = buildList {
-                for (
-                x in screenBounds.left.toInt().coerceAtLeast(0) until
-                    screenBounds.right.toInt().coerceAtMost(screenshot.width)
-                ) {
-                    for (
-                    y in screenBounds.top.toInt().coerceAtLeast(0) until
-                        screenBounds.bottom.toInt().coerceAtMost(screenshot.height)
-                    ) {
+                for (x in 0 until screenshot.width) {
+                    for (y in 0 until screenshot.height) {
                         add(relativeLuminance(screenshot.getPixel(x, y)))
                     }
                 }
             }.sorted()
-            check(luminances.isNotEmpty()) { "No rendered pixels inside $tag bounds $screenBounds" }
+            check(luminances.isNotEmpty()) { "No rendered pixels inside $tag" }
             val background = luminances[luminances.size / 2]
             val foreground = luminances[(luminances.lastIndex * 99) / 100]
             val brightFraction = luminances.count { it >= 0.75 }.toDouble() / luminances.size

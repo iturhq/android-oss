@@ -521,7 +521,7 @@ class CanonicalUseCasesTest {
         waitForText("Location sharing is temporarily unavailable.")
         composeRule.onNodeWithText("Location sharing is temporarily unavailable.")
             .assertIsDisplayed()
-        composeRule.onNodeWithText("Retry now").assertIsDisplayed()
+        composeRule.onNodeWithTag("location_report_retry").assertIsDisplayed()
         assertEquals(1, locations.updateCount.get())
         locations.updateFailure = null
         composeRule.onNodeWithTag("location_report_retry").performClick()
