@@ -94,9 +94,6 @@ class MapScreenTest {
                 MapScreen(locationPermissionCheck = { true })
             }
         }
-        composeRule.waitUntil(timeoutMillis = 10_000) {
-            activityRepository.initialLookupComplete.get()
-        }
     }
 
     @Test
