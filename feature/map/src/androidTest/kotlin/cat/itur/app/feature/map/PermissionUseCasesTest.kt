@@ -156,13 +156,13 @@ class PermissionUseCasesTest {
             .assertIsDisplayed()
         composeRule.onNodeWithTag("map_surface").assertIsDisplayed()
         composeRule.onNodeWithTag("join_activity_fab").assertIsDisplayed()
+        activities.replaceActivities(emptyList())
         composeRule.onNodeWithTag("sign_in_fab").performClick()
         composeRule.waitUntil(timeoutMillis = 10_000) {
             composeRule.onAllNodesWithTag("start_activity_fab")
                 .fetchSemanticsNodes()
                 .isNotEmpty()
         }
-        activities.replaceActivities(emptyList())
         composeRule.onNodeWithTag("start_activity_fab").performClick()
         composeRule.waitUntil(timeoutMillis = 10_000) {
             composeRule.onAllNodesWithTag("zoom_group_fab")

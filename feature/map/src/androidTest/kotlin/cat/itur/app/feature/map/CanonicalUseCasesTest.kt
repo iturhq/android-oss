@@ -205,6 +205,7 @@ class CanonicalUseCasesTest {
 
     @Test
     fun uc03_signInHappyPath() {
+        activities.replaceActivities(emptyList())
         launch()
         signIn()
 
@@ -215,6 +216,7 @@ class CanonicalUseCasesTest {
 
     @Test
     fun uc04_signInFailureStaysAnonymousAndShowsStableRetry() {
+        activities.replaceActivities(emptyList())
         users.signInResult = SignInResult.Failure(SignInFailureReason.SERVICE_UNAVAILABLE)
         launch()
 
@@ -266,6 +268,7 @@ class CanonicalUseCasesTest {
 
     @Test
     fun uc05_signOutReturnsToAnonymousIdleState() {
+        activities.replaceActivities(emptyList())
         launch()
         signIn()
 
@@ -317,8 +320,8 @@ class CanonicalUseCasesTest {
         composeRule.onNodeWithTag("map_preparation_progress").assertIsDisplayed()
         createGate.complete(Unit)
 
-        waitForText("Activity creation failed")
-        composeRule.onNodeWithText("Activity creation failed").assertIsDisplayed()
+        waitForText("Couldn't start the activity. Try again.")
+        composeRule.onNodeWithText("Couldn't start the activity. Try again.").assertIsDisplayed()
         composeRule.onNodeWithTag("map_preparation_container").assertDoesNotExist()
         composeRule.onNodeWithTag("map_surface").assertIsDisplayed()
         composeRule.onNodeWithTag("start_activity_fab").assertIsDisplayed()
@@ -355,8 +358,8 @@ class CanonicalUseCasesTest {
         composeRule.onNodeWithText("Scan an activity QR to join").assertIsDisplayed()
         emitScan()
 
-        waitForText("Activity ${missing.value} not found")
-        composeRule.onNodeWithText("Activity ${missing.value} not found").assertIsDisplayed()
+        waitForText("Activity not found")
+        composeRule.onNodeWithText("Activity not found").assertIsDisplayed()
         composeRule.onNodeWithTag("hail_organiser_fab").assertDoesNotExist()
     }
 
@@ -374,8 +377,8 @@ class CanonicalUseCasesTest {
         composeRule.onNodeWithText("Scan an activity QR to join").assertIsDisplayed()
         emitScan()
 
-        waitForText("Activity ${terminal.id.value} has ended")
-        composeRule.onNodeWithText("Activity ${terminal.id.value} has ended").assertIsDisplayed()
+        waitForText("Couldn't join the activity. Try again.")
+        composeRule.onNodeWithText("Couldn't join the activity. Try again.").assertIsDisplayed()
         assertFalse(users.anonymous.id in activities.activity(terminal.id)?.participantIds.orEmpty())
     }
 
@@ -518,9 +521,12 @@ class CanonicalUseCasesTest {
         waitForText("Location sharing is temporarily unavailable.")
         composeRule.onNodeWithText("Location sharing is temporarily unavailable.")
             .assertIsDisplayed()
-        composeRule.onNodeWithText("Try again").assertIsDisplayed()
+        composeRule.onNodeWithText("Retry now").assertIsDisplayed()
         assertEquals(1, locations.updateCount.get())
-        composeRule.onNodeWithText("Cancel").performClick()
+        locations.updateFailure = null
+        composeRule.onNodeWithTag("location_report_retry").performClick()
+        composeRule.waitUntil { locations.updateCount.get() == 2 }
+        composeRule.onNodeWithText("Location sharing is temporarily unavailable.").assertDoesNotExist()
         composeRule.onNodeWithTag("stop_activity_fab").assertIsDisplayed()
     }
 

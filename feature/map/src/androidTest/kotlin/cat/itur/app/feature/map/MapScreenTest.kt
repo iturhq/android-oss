@@ -127,6 +127,10 @@ class MapScreenTest {
 
     @Test
     fun signingInRevealsStartActivity() {
+        runBlocking {
+            activityRepository.deleteActivity(TestFixtures.ONGOING_ACTIVITY_ID)
+            activityRepository.deleteActivity(TestFixtures.DRAFT_ACTIVITY_ID)
+        }
         composeRule.onNodeWithTag("sign_in_fab").performClick()
 
         composeRule.onNodeWithTag("sign_out_fab").assertIsDisplayed()
@@ -406,24 +410,36 @@ class MapScreenTest {
 
     private fun renderedContrastRatio(tag: String): Double {
         val bounds = boundsOf(tag, useUnmergedTree = true)
+        val contentOffset = IntArray(2).also { offset ->
+            composeRule.activity.findViewById<android.view.View>(android.R.id.content)
+                .getLocationOnScreen(offset)
+        }
+        val screenBounds = Rect(
+            left = bounds.left + contentOffset[0],
+            top = bounds.top + contentOffset[1],
+            right = bounds.right + contentOffset[0],
+            bottom = bounds.bottom + contentOffset[1],
+        )
+        composeRule.waitForIdle()
+        SystemClock.sleep(250)
         val screenshot = checkNotNull(
             InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot(),
         )
         return try {
             val luminances = buildList {
                 for (
-                x in bounds.left.toInt().coerceAtLeast(0) until
-                    bounds.right.toInt().coerceAtMost(screenshot.width)
+                x in screenBounds.left.toInt().coerceAtLeast(0) until
+                    screenBounds.right.toInt().coerceAtMost(screenshot.width)
                 ) {
                     for (
-                    y in bounds.top.toInt().coerceAtLeast(0) until
-                        bounds.bottom.toInt().coerceAtMost(screenshot.height)
+                    y in screenBounds.top.toInt().coerceAtLeast(0) until
+                        screenBounds.bottom.toInt().coerceAtMost(screenshot.height)
                     ) {
                         add(relativeLuminance(screenshot.getPixel(x, y)))
                     }
                 }
             }.sorted()
-            check(luminances.isNotEmpty()) { "No rendered pixels inside $tag bounds $bounds" }
+            check(luminances.isNotEmpty()) { "No rendered pixels inside $tag bounds $screenBounds" }
             val background = luminances[luminances.size / 2]
             val foreground = luminances[(luminances.lastIndex * 99) / 100]
             val brightFraction = luminances.count { it >= 0.75 }.toDouble() / luminances.size
