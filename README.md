@@ -138,10 +138,12 @@ hosts/aplec-lab1/remote.sh run \
 ```
 
 The bundle compiles with the digest-pinned API 36 and Java 17 images named in
-`lab/soak-d305/*-build-image.txt`, runs `fullInstrumentedTest --no-parallel`
-against its one
-run-owned API 35 emulator, and records the Gradle transcript, complete
-instrumented-source inventory and suite assertion in the retained lab result.
+`lab/soak-d305/*-build-image.txt`, then uses two run-owned API 35 emulators.
+The feature-map package runs alone on one emulator while the app and four core
+packages run sequentially on the other; no emulator runs two packages at once.
+The bundle records every package exit, the Gradle transcripts, the complete
+instrumented-source inventory and the aggregate suite assertion in the retained
+lab result.
 It is used when Android changes need requalification, not for every PR.
 
 ## Code style

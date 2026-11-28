@@ -14,14 +14,22 @@ done
 
 run_lane() {
   local serial=$1 work=$2 gradle_home=$3 log=$4
+  local lane_status=pass task_rc
   shift 4
   : > "$log"
   for task in "$@"; do
     printf '\n===== %s on %s =====\n' "$task" "$serial" | tee -a "$log"
-    LAB_ANDROID_SERIALS="$serial" LAB_ANDROID_WORK="$work" LAB_GRADLE_HOME="$gradle_home" \
-      lab/soak-d305/run-gradle.sh "$task" --no-parallel --console=plain --stacktrace 2>&1 \
-      | tee -a "$log" || return 1
+    if LAB_ANDROID_SERIALS="$serial" LAB_ANDROID_WORK="$work" LAB_GRADLE_HOME="$gradle_home" \
+      "${SOAK_D305_GRADLE_RUNNER:-lab/soak-d305/run-gradle.sh}" \
+      "$task" --no-parallel --console=plain --stacktrace 2>&1 | tee -a "$log"; then
+      task_rc=0
+    else
+      task_rc=${PIPESTATUS[0]}
+      lane_status=fail
+    fi
+    printf '===== %s exit %s =====\n' "$task" "$task_rc" | tee -a "$log"
   done
+  [[ $lane_status == pass ]]
 }
 
 feature_log="$LAB_RESULTS/android-oss-feature-map-instrumented.log"
@@ -30,11 +38,11 @@ run_lane "${serials[0]}" "$LAB_DATA/android-oss" "$LAB_DATA/gradle-home" "$featu
   :feature:map:connectedDebugAndroidTest &
 feature_pid=$!
 run_lane "${serials[1]}" "$LAB_DATA/android-oss-secondary" "$LAB_DATA/gradle-home-secondary" "$other_log" \
-  :app:connectedLocalDebugAndroidTest \
   :core:data-api:connectedDebugAndroidTest \
   :core:data-firebase:connectedDebugAndroidTest \
   :core:datastore:connectedDebugAndroidTest \
-  :core:ui:connectedDebugAndroidTest &
+  :core:ui:connectedDebugAndroidTest \
+  :app:connectedLocalDebugAndroidTest &
 other_pid=$!
 
 status=pass
