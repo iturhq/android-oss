@@ -6,7 +6,7 @@
 package cat.itur.app
 
 import android.Manifest
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
 import androidx.test.uiautomator.By
@@ -29,13 +29,15 @@ class AppSurfaceTest {
     )
 
     @get:Rule(order = 1)
-    val composeRule = createAndroidComposeRule<MainActivity>()
+    val activityRule = ActivityScenarioRule(MainActivity::class.java)
 
     @Test
     fun applicationStartsAtTheMapRouteAndShowsItsLicenseAction() {
         assertEquals("map", IturDestinations.MAP_ROUTE)
-        val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
-        assertTrue(device.wait(Until.hasObject(By.res("oss_licenses_button")), 10_000))
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val description = instrumentation.targetContext.getString(R.string.open_source_licenses)
+        val device = UiDevice.getInstance(instrumentation)
+        assertTrue(device.wait(Until.hasObject(By.desc(description)), 10_000))
     }
 
     @Test
