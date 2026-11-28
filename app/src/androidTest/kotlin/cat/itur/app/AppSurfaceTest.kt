@@ -8,6 +8,7 @@ package cat.itur.app
 import android.Manifest
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.test.rule.GrantPermissionRule
 import cat.itur.app.di.AppConfigModule
@@ -31,6 +32,13 @@ class AppSurfaceTest {
     @Test
     fun applicationStartsAtTheMapRouteAndShowsItsLicenseAction() {
         assertEquals("map", IturDestinations.MAP_ROUTE)
+        composeRule.waitUntil(timeoutMillis = 10_000) {
+            runCatching {
+                composeRule.onAllNodesWithTag("oss_licenses_button")
+                    .fetchSemanticsNodes()
+                    .isNotEmpty()
+            }.getOrDefault(false)
+        }
         composeRule.onNodeWithTag("oss_licenses_button").assertIsDisplayed()
     }
 
