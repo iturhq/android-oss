@@ -2,40 +2,49 @@
 set -euo pipefail
 
 read -r -a serials <<<"${LAB_ANDROID_SERIALS:?runner did not export emulator serials}"
-[[ ${#serials[@]} -eq 1 ]]
-serial="${serials[0]}"
+[[ ${#serials[@]} -eq 2 ]]
 test_count="$(wc -l < "$LAB_RESULTS/instrumented-tests.txt")"
-tasks=(
-  :feature:map:connectedDebugAndroidTest
-  :app:connectedLocalDebugAndroidTest
-  :core:data-api:connectedDebugAndroidTest
-  :core:data-firebase:connectedDebugAndroidTest
-  :core:datastore:connectedDebugAndroidTest
-  :core:ui:connectedDebugAndroidTest
-)
 
-for scale in window_animation_scale transition_animation_scale animator_duration_scale; do
-  adb -s "$serial" shell settings put global "$scale" 0
-  [[ "$(adb -s "$serial" shell settings get global "$scale" | tr -d '\r')" == 0 ]]
+for serial in "${serials[@]}"; do
+  for scale in window_animation_scale transition_animation_scale animator_duration_scale; do
+    adb -s "$serial" shell settings put global "$scale" 0
+    [[ "$(adb -s "$serial" shell settings get global "$scale" | tr -d '\r')" == 0 ]]
+  done
 done
+
+run_lane() {
+  local serial=$1 work=$2 gradle_home=$3 log=$4
+  shift 4
+  : > "$log"
+  for task in "$@"; do
+    printf '\n===== %s on %s =====\n' "$task" "$serial" | tee -a "$log"
+    LAB_ANDROID_SERIALS="$serial" LAB_ANDROID_WORK="$work" LAB_GRADLE_HOME="$gradle_home" \
+      lab/soak-d305/run-gradle.sh "$task" --no-parallel --console=plain --stacktrace 2>&1 \
+      | tee -a "$log" || return 1
+  done
+}
+
+feature_log="$LAB_RESULTS/android-oss-feature-map-instrumented.log"
+other_log="$LAB_RESULTS/android-oss-other-instrumented.log"
+run_lane "${serials[0]}" "$LAB_DATA/android-oss" "$LAB_DATA/gradle-home" "$feature_log" \
+  :feature:map:connectedDebugAndroidTest &
+feature_pid=$!
+run_lane "${serials[1]}" "$LAB_DATA/android-oss-secondary" "$LAB_DATA/gradle-home-secondary" "$other_log" \
+  :app:connectedLocalDebugAndroidTest \
+  :core:data-api:connectedDebugAndroidTest \
+  :core:data-firebase:connectedDebugAndroidTest \
+  :core:datastore:connectedDebugAndroidTest \
+  :core:ui:connectedDebugAndroidTest &
+other_pid=$!
 
 status=pass
-: > "$LAB_RESULTS/android-oss-instrumented.log"
-for task in "${tasks[@]}"; do
-  printf '\n===== %s =====\n' "$task" | tee -a "$LAB_RESULTS/android-oss-instrumented.log"
-  if ! lab/soak-d305/run-gradle.sh "$task" --no-parallel --console=plain --stacktrace 2>&1 \
-    | tee -a "$LAB_RESULTS/android-oss-instrumented.log"; then
-    status=fail
-    failed_task="$task"
-    break
-  fi
-done
+wait "$feature_pid" || status=fail
+wait "$other_pid" || status=fail
 
 if [[ $status == pass ]]; then
-  status=pass
-  detail="all ${#tasks[@]} connected test tasks completed sequentially on $serial across $test_count instrumented test source files"
+  detail="all 6 connected test tasks passed across $test_count source files; each lane ran packages sequentially on its own emulator"
 else
-  detail="$failed_task failed on $serial; see android-oss-instrumented.log"
+  detail="an instrumented lane failed; see android-oss-*-instrumented.log"
 fi
 
 jq -cn --arg id android-oss-full-instrumented-suite --arg status "$status" --arg detail "$detail" \

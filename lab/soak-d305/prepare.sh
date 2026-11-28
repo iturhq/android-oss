@@ -42,3 +42,6 @@ lab/soak-d305/run-gradle.sh \
   :feature:map:assembleDebugAndroidTest \
   --console=plain --stacktrace 2>&1 \
   | tee "$LAB_RESULTS/android-oss-assemble.log"
+
+cp -a "$work" "$LAB_DATA/android-oss-secondary"
+cp -a "$LAB_DATA/gradle-home" "$LAB_DATA/gradle-home-secondary"

@@ -80,10 +80,10 @@ android {
     }
 
     flavorDimensions += "environment"
+    testOptions.execution = "ANDROIDX_TEST_ORCHESTRATOR"
+    defaultConfig.testInstrumentationRunnerArguments["clearPackageData"] = "true"
     if (providers.gradleProperty("actorTest").orNull == "true") {
         sourceSets.getByName("androidTest").kotlin.directories.add("src/actorTest/kotlin")
-        testOptions.execution = "ANDROIDX_TEST_ORCHESTRATOR"
-        defaultConfig.testInstrumentationRunnerArguments["clearPackageData"] = "true"
     }
     productFlavors {
         create("prod") {

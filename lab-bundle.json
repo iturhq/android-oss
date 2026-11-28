@@ -8,7 +8,7 @@
   "mode": "task",
   "entrypoint": "ready",
   "android": {
-    "count": 1,
+    "count": 2,
     "emulatorRevision": "37.3.10",
     "systemImage": "system-images;android-35;google_apis;x86_64",
     "systemImageRevision": "9",
