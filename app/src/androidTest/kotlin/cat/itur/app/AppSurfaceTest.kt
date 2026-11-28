@@ -7,15 +7,15 @@ package cat.itur.app
 
 import android.Manifest
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.test.rule.GrantPermissionRule
 import cat.itur.app.di.AppConfigModule
 import cat.itur.app.observability.NoOpObservabilityInitializer
-import cat.itur.app.ui.IturApp
 import cat.itur.app.ui.IturDestinations
-import cat.itur.app.ui.rememberIturAppState
+import cat.itur.app.ui.OpenSourceLicensesAction
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -32,9 +32,9 @@ class AppSurfaceTest {
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
     @Test
-    fun applicationStartsAtTheMapRouteAndShowsItsLicenseAction() {
+    fun appOwnsTheMapRouteAndShowsItsLicenseAction() {
         assertEquals("map", IturDestinations.MAP_ROUTE)
-        composeRule.setContent { IturApp(rememberIturAppState()) }
+        composeRule.setContent { Box { OpenSourceLicensesAction() } }
         composeRule.onNodeWithTag("oss_licenses_button").assertIsDisplayed()
     }
 

@@ -114,20 +114,23 @@ internal fun IturApp(
                     appState = appState,
                 )
 
-                val context = LocalContext.current
-                IconButton(
-                    onClick = {
-                        context.startActivity(Intent(context, OssLicensesMenuActivity::class.java))
-                    },
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .testTag("oss_licenses_button"),
-                ) {
-                    Icon(IturIcons.Info, contentDescription = stringResource(R.string.open_source_licenses))
-                }
+                OpenSourceLicensesAction(Modifier.align(Alignment.TopStart))
                 ClearGpxTrackAction(gpxTrackRepository)
             }
         }
+    }
+}
+
+@Composable
+internal fun OpenSourceLicensesAction(modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    IconButton(
+        onClick = {
+            context.startActivity(Intent(context, OssLicensesMenuActivity::class.java))
+        },
+        modifier = modifier.testTag("oss_licenses_button"),
+    ) {
+        Icon(IturIcons.Info, contentDescription = stringResource(R.string.open_source_licenses))
     }
 }
 
