@@ -6,19 +6,21 @@
 package cat.itur.app
 
 import android.Manifest
-import androidx.activity.ComponentActivity
-import androidx.compose.foundation.layout.Box
-import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.onNodeWithTag
+import android.os.Build
+import androidx.test.ext.junit.rules.ActivityScenarioRule
+import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
 import cat.itur.app.di.AppConfigModule
 import cat.itur.app.observability.NoOpObservabilityInitializer
 import cat.itur.app.ui.IturDestinations
-import cat.itur.app.ui.OpenSourceLicensesAction
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TestRule
 
 class AppSurfaceTest {
     @get:Rule(order = 0)
@@ -29,13 +31,26 @@ class AppSurfaceTest {
     )
 
     @get:Rule(order = 1)
-    val composeRule = createAndroidComposeRule<ComponentActivity>()
+    val notificationPermissionRule: TestRule = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        GrantPermissionRule.grant(Manifest.permission.POST_NOTIFICATIONS)
+    } else {
+        TestRule { base, _ -> base }
+    }
+
+    @get:Rule(order = 2)
+    val activityRule = ActivityScenarioRule(MainActivity::class.java)
 
     @Test
-    fun appOwnsTheMapRouteAndShowsItsLicenseAction() {
+    fun applicationStartsAtTheMapRouteAndShowsItsLicenseAction() {
         assertEquals("map", IturDestinations.MAP_ROUTE)
-        composeRule.setContent { Box { OpenSourceLicensesAction() } }
-        composeRule.onNodeWithTag("oss_licenses_button").assertIsDisplayed()
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val targetPackage = instrumentation.targetContext.packageName
+        val description = instrumentation.targetContext.getString(R.string.open_source_licenses)
+        val device = UiDevice.getInstance(instrumentation)
+        assertTrue(device.wait(Until.hasObject(By.pkg(targetPackage).depth(0)), 10_000))
+        assertEquals(targetPackage, device.currentPackageName)
+        assertTrue(device.wait(Until.hasObject(By.desc(description)), 10_000))
+        println("foregroundPackage=$targetPackage licenseAction=$description")
     }
 
     @Test
