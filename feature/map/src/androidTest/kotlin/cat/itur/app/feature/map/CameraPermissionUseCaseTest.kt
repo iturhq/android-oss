@@ -8,7 +8,6 @@ package cat.itur.app.feature.map
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
-import android.os.SystemClock
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -18,9 +17,6 @@ import androidx.core.content.ContextCompat
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
-import androidx.test.uiautomator.By
-import androidx.test.uiautomator.UiDevice
-import androidx.test.uiautomator.UiSelector
 import cat.itur.app.core.ui.theme.IturTheme
 import cat.itur.app.feature.map.ui.MapScreen
 import dagger.hilt.android.testing.HiltAndroidRule
@@ -50,7 +46,6 @@ class CameraPermissionUseCaseTest {
     val composeRule = createAndroidComposeRule<HiltTestActivity>()
 
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
-    private val device = UiDevice.getInstance(instrumentation)
 
     @Before
     fun setUp() {
@@ -83,12 +78,6 @@ class CameraPermissionUseCaseTest {
         }
         composeRule.onNodeWithTag("join_activity_fab").performClick()
         composeRule.waitForIdle()
-        SystemClock.sleep(500)
-        check(clickPermissionDeny()) {
-            "Android camera permission dialog did not expose a deny action"
-        }
-        device.waitForIdle()
-        instrumentation.waitForIdleSync()
 
         composeRule.onNodeWithText(
             "Camera access is required",
@@ -96,40 +85,5 @@ class CameraPermissionUseCaseTest {
         ).assertIsDisplayed()
         composeRule.onNodeWithText("Scan an activity QR to join").assertDoesNotExist()
         composeRule.onNodeWithTag("join_activity_fab").assertIsDisplayed()
-    }
-
-    private fun clickPermissionDeny(): Boolean {
-        val legacyDenySelectors = listOf(
-            UiSelector().resourceIdMatches(".*:id/permission_deny_button"),
-            UiSelector().textMatches("(?i)deny|don't allow"),
-        )
-        legacyDenySelectors.forEach { selector ->
-            val denyButton = device.findObject(selector)
-            if (denyButton.waitForExists(2_500) && runCatching { denyButton.click() }.isSuccess) {
-                return true
-            }
-        }
-
-        val controllerPackages = listOf(
-            "com.google.android.permissioncontroller",
-            "com.android.permissioncontroller",
-            "com.android.packageinstaller",
-        )
-        val deadline = SystemClock.uptimeMillis() + 5_000
-        while (SystemClock.uptimeMillis() < deadline) {
-            val nodes = controllerPackages.flatMap { packageName ->
-                device.findObjects(By.pkg(packageName))
-            } + device.findObjects(By.clickable(true))
-            nodes.forEach { node ->
-                val isDeny = runCatching {
-                    node.resourceName?.endsWith(":id/permission_deny_button") == true ||
-                        node.text.equals("Deny", ignoreCase = true) ||
-                        node.text.equals("Don't allow", ignoreCase = true)
-                }.getOrDefault(false)
-                if (isDeny && runCatching { node.click() }.isSuccess) return true
-            }
-            SystemClock.sleep(100)
-        }
-        return false
     }
 }

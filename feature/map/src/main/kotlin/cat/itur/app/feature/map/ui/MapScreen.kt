@@ -37,7 +37,6 @@ import cat.itur.app.feature.map.R
 
 /** A composable with a map and controls driven by [MapViewModel]. */
 @Composable
-@Suppress("UNUSED_PARAMETER")
 fun MapScreen(
     modifier: Modifier = Modifier,
     viewModel: MapViewModel = hiltViewModel(),
@@ -56,9 +55,10 @@ fun MapScreen(
     MapScreenCoordinator(
         modifier = modifier,
         viewModel = viewModel,
-        locationPermissionCustomization = LocationPermissionCustomization(
-            locationPermissionCheck,
-            locationPermissionRequest,
+        permissionCustomization = PermissionCustomization(
+            locationCheck = locationPermissionCheck,
+            locationRequest = locationPermissionRequest,
+            cameraRequest = cameraPermissionRequest,
         ),
         displayOptions = MapDisplayOptions(openGlEsSupportCheck, showBackendUnavailableDialog = true),
         qrCustomization = qrCustomization.copy(scanSheet = qrScanSheet ?: qrCustomization.scanSheet),
@@ -76,15 +76,16 @@ fun MapScreen(
     MapScreenCoordinator(
         modifier = modifier,
         viewModel = viewModel,
-        locationPermissionCustomization = LocationPermissionCustomization(::hasFineLocationPermission, null),
+        permissionCustomization = PermissionCustomization(::hasFineLocationPermission, null, null),
         displayOptions = MapDisplayOptions(::checkOpenGlEsSupport, showBackendUnavailableDialog),
         qrCustomization = qrCustomization,
     )
 }
 
-internal data class LocationPermissionCustomization(
-    val check: (Context) -> Boolean,
-    val request: (((Boolean) -> Unit) -> Unit)?,
+internal data class PermissionCustomization(
+    val locationCheck: (Context) -> Boolean,
+    val locationRequest: (((Boolean) -> Unit) -> Unit)?,
+    val cameraRequest: (((Boolean) -> Unit) -> Unit)?,
 )
 
 internal data class MapDisplayOptions(

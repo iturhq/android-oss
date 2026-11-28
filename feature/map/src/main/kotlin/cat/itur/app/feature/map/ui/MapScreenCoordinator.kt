@@ -41,6 +41,7 @@ internal data class MapEnvironment(
     val openGlEsSupport: OpenGlEsSupport,
     val modifier: Modifier,
     val locationPermissionRequest: (((Boolean) -> Unit) -> Unit)?,
+    val cameraPermissionRequest: (((Boolean) -> Unit) -> Unit)?,
 )
 
 internal data class MapPresentation(
@@ -124,19 +125,20 @@ internal class MapInteractionState(
 internal fun MapScreenCoordinator(
     modifier: Modifier,
     viewModel: MapViewModel,
-    locationPermissionCustomization: LocationPermissionCustomization,
+    permissionCustomization: PermissionCustomization,
     displayOptions: MapDisplayOptions,
     qrCustomization: QrCustomization,
 ) {
     val environment = RememberMapEnvironment(
         displayOptions.openGlEsSupportCheck,
         modifier,
-        locationPermissionCustomization.request,
+        permissionCustomization.locationRequest,
+        permissionCustomization.cameraRequest,
     )
     val presentation = CollectMapPresentation(viewModel, displayOptions.showBackendUnavailableDialog)
     val interaction = RememberMapInteractionState(
         environment.context,
-        locationPermissionCustomization.check,
+        permissionCustomization.locationCheck,
     )
     val snackbarHostState = remember { SnackbarHostState() }
     val helpAnchorRegistry = remember { HelpAnchorRegistry() }
@@ -170,6 +172,7 @@ private fun RememberMapEnvironment(
     openGlEsSupportCheck: (Context) -> OpenGlEsSupport,
     modifier: Modifier,
     locationPermissionRequest: (((Boolean) -> Unit) -> Unit)?,
+    cameraPermissionRequest: (((Boolean) -> Unit) -> Unit)?,
 ): MapEnvironment {
     val context = LocalContext.current
     val openGlEsSupport = remember(context, openGlEsSupportCheck) {
@@ -181,6 +184,7 @@ private fun RememberMapEnvironment(
         openGlEsSupport = openGlEsSupport,
         modifier = modifier,
         locationPermissionRequest = locationPermissionRequest,
+        cameraPermissionRequest = cameraPermissionRequest,
     )
 }
 

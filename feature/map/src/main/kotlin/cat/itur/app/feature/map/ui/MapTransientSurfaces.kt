@@ -83,7 +83,13 @@ internal fun MapTransientSurfaces(
     }
     SignInFailureSurface(presentation.signInPresentation)
     QrDisplaySurface(presentation.ongoingActivityId, interaction, qrCustomization.displayUrl)
-    QrScanSurface(viewModel, environment.context, interaction, qrCustomization.scanSheet)
+    QrScanSurface(
+        viewModel,
+        environment.context,
+        interaction,
+        qrCustomization.scanSheet,
+        environment.cameraPermissionRequest,
+    )
     HelpSurface(interaction)
     StopActivityConfirmationSurface(viewModel, presentation, interaction)
 }
@@ -167,26 +173,29 @@ private fun QrScanSurface(
     context: Context,
     interaction: MapInteractionState,
     qrScanSheet: @Composable (onDismissRequest: () -> Unit, onScanSuccess: (String) -> Unit) -> Unit,
+    cameraPermissionRequest: (((Boolean) -> Unit) -> Unit)?,
 ) {
-    val launcher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { isGranted ->
+    val onPermissionResult: (Boolean) -> Unit = { isGranted ->
         interaction.cameraPermissionGranted = isGranted
         if (!isGranted) {
             interaction.showQrScanSheet = false
             interaction.localMessage = "Camera access is required to scan an activity QR code"
         }
     }
+    val launcher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+        onResult = onPermissionResult,
+    )
     if (interaction.showQrScanSheet) {
         LaunchedEffect(Unit) {
             val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
                 PackageManager.PERMISSION_GRANTED
             if (granted) {
                 interaction.cameraPermissionGranted = true
+            } else if (cameraPermissionRequest != null) {
+                cameraPermissionRequest(onPermissionResult)
             } else {
-                launcher.launch(
-                    Manifest.permission.CAMERA,
-                )
+                launcher.launch(Manifest.permission.CAMERA)
             }
         }
         if (interaction.cameraPermissionGranted) {
