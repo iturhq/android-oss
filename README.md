@@ -137,9 +137,9 @@ hosts/aplec-lab1/remote.sh run \
   /srv/lab/bundles/android-oss-<40-hex-revision> integration
 ```
 
-The bundle compiles with the digest-pinned API 36 build image named in
-`lab/soak-d305/android-build-image.txt`, runs `connectedAndroidTest` against its
-one run-owned API 35 emulator, and records the Gradle transcript, complete
+The bundle compiles with the digest-pinned API 36 and Java 17 images named in
+`lab/soak-d305/*-build-image.txt`, runs `connectedAndroidTest` against its one
+run-owned API 35 emulator, and records the Gradle transcript, complete
 instrumented-source inventory and suite assertion in the retained lab result.
 It is used when Android changes need requalification, not for every PR.
 

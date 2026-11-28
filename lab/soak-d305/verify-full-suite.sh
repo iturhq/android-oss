@@ -25,9 +25,12 @@ EOF
 if docker run --rm --label "$LAB_LABEL" --network host \
   --user "$(id -u):$(id -g)" \
   -e HOME=/tmp -e GRADLE_USER_HOME=/gradle-home \
+  -e JAVA_HOME=/opt/java/openjdk17 \
   -e ANDROID_SERIAL="$serial" -e ADB_SERVER_SOCKET=tcp:127.0.0.1:5037 \
-  -v "$work:/work" -v "$LAB_DATA/gradle-home:/gradle-home" -w /work \
-  "$image" ./gradlew connectedAndroidTest --console=plain --stacktrace 2>&1 \
+  -v "$work:/work" -v "$LAB_DATA/gradle-home:/gradle-home" \
+  -v "$LAB_DATA/jdk17:/opt/java/openjdk17:ro" -w /work \
+  "$image" bash -lc \
+    'export PATH="$JAVA_HOME/bin:$PATH"; exec ./gradlew connectedAndroidTest --console=plain --stacktrace' 2>&1 \
     | tee "$LAB_RESULTS/android-oss-instrumented.log"; then
   status=pass
   detail="connectedAndroidTest completed on $serial across $test_count instrumented test source files"
