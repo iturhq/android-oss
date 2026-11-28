@@ -16,7 +16,6 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.core.view.ViewCompat
@@ -95,6 +94,9 @@ class MapScreenTest {
                 MapScreen(locationPermissionCheck = { true })
             }
         }
+        composeRule.waitUntil(timeoutMillis = 10_000) {
+            activityRepository.initialLookupComplete.get()
+        }
     }
 
     @Test
@@ -169,7 +171,7 @@ class MapScreenTest {
         val help = boundsOf("help_fab")
         val signIn = boundsOf("sign_in_fab")
         val join = boundsOf("join_activity_fab")
-        val rootWidth = composeRule.onRoot().fetchSemanticsNode().boundsInRoot.width
+        val rootWidth = activityBounds().width
 
         assertTrue(topRightZone.center.x > rootWidth / 2f)
         assertTrue(rightZone.center.x > rootWidth / 2f)
@@ -184,7 +186,7 @@ class MapScreenTest {
     @Test
     fun idleControlsStayInsideTheSystemBarSafeArea() {
         composeRule.waitForIdle()
-        val root = composeRule.onRoot().fetchSemanticsNode().boundsInRoot
+        val root = activityBounds()
         val safeInsets = requireNotNull(
             ViewCompat.getRootWindowInsets(composeRule.activity.window.decorView),
         ).getInsets(
@@ -203,7 +205,7 @@ class MapScreenTest {
     @Test
     fun mapSurfaceStartsBelowTheStatusBar() {
         composeRule.waitForIdle()
-        val root = composeRule.onRoot().fetchSemanticsNode().boundsInRoot
+        val root = activityBounds()
         val safeInsets = requireNotNull(
             ViewCompat.getRootWindowInsets(composeRule.activity.window.decorView),
         ).getInsets(
@@ -228,7 +230,7 @@ class MapScreenTest {
         val recenter = boundsOf("recenter_fab")
         val showQr = boundsOf("show_qr_fab")
         val stop = boundsOf("stop_activity_fab")
-        val rootWidth = composeRule.onRoot().fetchSemanticsNode().boundsInRoot.width
+        val rootWidth = activityBounds().width
 
         assertTrue(topRightZone.center.x > rootWidth / 2f)
         assertTrue(leftZone.center.x < rootWidth / 2f)
@@ -371,7 +373,7 @@ class MapScreenTest {
     )
 
     private fun assertHelpOverlaySafeAndReadable(labelTags: List<String>) {
-        val root = composeRule.onRoot().fetchSemanticsNode().boundsInRoot
+        val root = activityBounds()
         val safeInsets = requireNotNull(
             ViewCompat.getRootWindowInsets(composeRule.activity.window.decorView),
         ).getInsets(
@@ -499,6 +501,10 @@ class MapScreenTest {
 
     private fun boundsOf(tag: String, useUnmergedTree: Boolean = false) = composeRule.onNodeWithTag(tag, useUnmergedTree = useUnmergedTree)
         .fetchSemanticsNode().boundsInRoot
+
+    private fun activityBounds(): Rect = composeRule.activity.window.decorView.run {
+        Rect(0f, 0f, width.toFloat(), height.toFloat())
+    }
 
     private fun assertContains(
         container: androidx.compose.ui.geometry.Rect,

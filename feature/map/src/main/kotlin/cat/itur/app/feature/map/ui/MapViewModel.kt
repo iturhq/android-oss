@@ -247,6 +247,7 @@ constructor(
                         actorTransition.withLock {
                             if (shouldRestoreInitialSession) restoreInitialState()
                         }
+                        if (!initialRestorePending) initialRestoreSettled.value = true
                     } finally {
                         initialRestoreRunning = false
                     }
@@ -270,7 +271,6 @@ constructor(
             _ongoingActivityId.value = ongoing?.id
 
             initialRestorePending = false
-            initialRestoreSettled.value = true
             // Location startup can fail while this asynchronous initial restore is still
             // resolving backend state. Do not hide its actor-facing recovery action.
             if (_uiState.value !is MapUiState.RecoverableError) {

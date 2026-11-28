@@ -14,6 +14,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -28,7 +29,6 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.window.Dialog
 import androidx.core.view.ViewCompat
@@ -317,6 +317,7 @@ class CanonicalUseCasesTest {
         composeRule.onNodeWithTag("map_preparation_progress").assertIsDisplayed()
         createGate.complete(Unit)
 
+        waitForText("Activity creation failed")
         composeRule.onNodeWithText("Activity creation failed").assertIsDisplayed()
         composeRule.onNodeWithTag("map_preparation_container").assertDoesNotExist()
         composeRule.onNodeWithTag("map_surface").assertIsDisplayed()
@@ -354,6 +355,7 @@ class CanonicalUseCasesTest {
         composeRule.onNodeWithText("Scan an activity QR to join").assertIsDisplayed()
         emitScan()
 
+        waitForText("Activity ${missing.value} not found")
         composeRule.onNodeWithText("Activity ${missing.value} not found").assertIsDisplayed()
         composeRule.onNodeWithTag("hail_organiser_fab").assertDoesNotExist()
     }
@@ -372,6 +374,7 @@ class CanonicalUseCasesTest {
         composeRule.onNodeWithText("Scan an activity QR to join").assertIsDisplayed()
         emitScan()
 
+        waitForText("Activity ${terminal.id.value} has ended")
         composeRule.onNodeWithText("Activity ${terminal.id.value} has ended").assertIsDisplayed()
         assertFalse(users.anonymous.id in activities.activity(terminal.id)?.participantIds.orEmpty())
     }
@@ -512,6 +515,7 @@ class CanonicalUseCasesTest {
 
         locationClient.emit(51.5, -0.1)
 
+        waitForText("Location sharing is temporarily unavailable.")
         composeRule.onNodeWithText("Location sharing is temporarily unavailable.")
             .assertIsDisplayed()
         composeRule.onNodeWithText("Try again").assertIsDisplayed()
@@ -820,7 +824,7 @@ class CanonicalUseCasesTest {
         composeRule.onNodeWithTag("map_preparation_progress").assert(
             SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo),
         )
-        val root = composeRule.onRoot().fetchSemanticsNode().boundsInRoot
+        val root = activityBounds()
         val safeInsets = requireNotNull(
             ViewCompat.getRootWindowInsets(composeRule.activity.window.decorView),
         ).getInsets(
@@ -884,5 +888,9 @@ class CanonicalUseCasesTest {
         }
         composeRule.onNodeWithContentDescription("location is stale", substring = true)
             .assertExists()
+    }
+
+    private fun activityBounds(): Rect = composeRule.activity.window.decorView.run {
+        Rect(0f, 0f, width.toFloat(), height.toFloat())
     }
 }
