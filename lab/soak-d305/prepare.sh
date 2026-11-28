@@ -29,14 +29,12 @@ MAPLIBRE_API_KEY=stub
 MAPTILER_API_KEY=stub
 GOOGLE_WEB_CLIENT_ID=stub
 EOF
-cp "$LAB_BUNDLE_DIR/lab/soak-d305/google-services.stub.json" "$work/app/google-services.json"
 
 find "$work" -path '*/src/androidTest/*' -name '*.kt' -print \
   | sed "s|^$work/|./|" | LC_ALL=C sort > "$LAB_RESULTS/instrumented-tests.txt"
 
 lab/soak-d305/run-gradle.sh \
   :app:assembleLocalDebug :app:assembleLocalDebugAndroidTest \
-  :app:assembleProdDebug :app:assembleProdDebugAndroidTest \
   :core:data-api:assembleDebugAndroidTest \
   :core:data-firebase:assembleDebugAndroidTest \
   :core:datastore:assembleDebugAndroidTest \

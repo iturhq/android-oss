@@ -206,3 +206,16 @@ tasks.register("deviceTestCoverage") {
     )
     finalizedBy(verifyDeviceCoverageReports)
 }
+
+tasks.register("fullInstrumentedTest") {
+    group = "verification"
+    description = "Runs every instrumented test once on its supported local or debug variant."
+    dependsOn(
+        ":app:connectedLocalDebugAndroidTest",
+        ":core:data-api:connectedDebugAndroidTest",
+        ":core:data-firebase:connectedDebugAndroidTest",
+        ":core:datastore:connectedDebugAndroidTest",
+        ":core:ui:connectedDebugAndroidTest",
+        ":feature:map:connectedDebugAndroidTest",
+    )
+}

@@ -117,8 +117,8 @@ The `local` flavour connects to the Firebase Emulator Suite for full-system test
 # Unit tests
 ./gradlew test
 
-# All instrumented tests (requires a connected device or emulator)
-./gradlew connectedAndroidTest
+# All instrumented tests, one package at a time (requires a connected device or emulator)
+./gradlew fullInstrumentedTest --no-parallel
 ```
 
 ### CI smoke and aplec-lab1 full suite
@@ -138,7 +138,8 @@ hosts/aplec-lab1/remote.sh run \
 ```
 
 The bundle compiles with the digest-pinned API 36 and Java 17 images named in
-`lab/soak-d305/*-build-image.txt`, runs `connectedAndroidTest` against its one
+`lab/soak-d305/*-build-image.txt`, runs `fullInstrumentedTest --no-parallel`
+against its one
 run-owned API 35 emulator, and records the Gradle transcript, complete
 instrumented-source inventory and suite assertion in the retained lab result.
 It is used when Android changes need requalification, not for every PR.
