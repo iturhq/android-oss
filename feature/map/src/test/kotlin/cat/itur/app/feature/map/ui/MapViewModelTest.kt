@@ -1622,6 +1622,8 @@ class MapViewModelTest {
     private fun locationFix(longitude: Double) = mockk<android.location.Location>(relaxed = true).also {
         every { it.latitude } returns 41.3874
         every { it.longitude } returns longitude
+        every { it.elapsedRealtimeNanos } returns
+            kotlin.math.round(longitude * 100).toLong() * 2_000_000_000L
     }
 
     @Test

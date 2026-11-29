@@ -50,12 +50,14 @@ internal class LocationReportController(
         } catch (_: Exception) {
             return@locationCallback
         }
+        val fixAtMillis = (location.elapsedRealtimeNanos / NANOS_PER_MILLISECOND).takeIf { it > 0L }
+            ?: dependencies.clockMillis()
         val destinationAvailable = callbacks.ongoingActivityId() != null && callbacks.currentUser() != null
         val shouldReport = synchronized(lock) {
             latestLocation = normalized
             isActive &&
                 destinationAvailable &&
-                cadence.shouldReport(normalized.speedMetersPerSecond, dependencies.clockMillis())
+                cadence.shouldReport(normalized.speedMetersPerSecond, fixAtMillis)
         }
         if (shouldReport && !queue(normalized)) {
             synchronized(lock) { cadence.resetMovement() }
@@ -199,6 +201,8 @@ internal class LocationReportController(
         }
     }
 }
+
+private const val NANOS_PER_MILLISECOND = 1_000_000L
 
 internal data class LocationReportDependencies(
     val locationsRepository: LocationRepository,
