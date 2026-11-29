@@ -17,4 +17,16 @@ class AppConfigModuleTest {
             mapStyleUrl("test-key"),
         )
     }
+
+    @Test
+    fun locationCadenceUsesCostModelIntervalsAndRideThreshold() {
+        val config = AppConfigModule.provideLocationUpdateConfig()
+
+        assertEquals(2_000L, config.updateIntervalMillis)
+        assertEquals(2_000L, config.movingReportIntervalMillis)
+        assertEquals(10_000L, config.stoppedReportIntervalMillis)
+        assertEquals(2.0f, config.movingSpeedThresholdMetersPerSecond)
+        assertEquals(10_000L, config.stoppedDwellMillis)
+        assertEquals(30_000L, config.staleMarkerAfterMillis)
+    }
 }

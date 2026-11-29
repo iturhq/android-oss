@@ -6,6 +6,7 @@
 package cat.itur.app.feature.map.ui
 
 import android.location.Location
+import android.os.SystemClock
 import android.util.Log
 import cat.itur.app.core.data.repository.LocationReportMeasurement
 import cat.itur.app.core.data.repository.LocationReportOutcome
@@ -35,6 +36,8 @@ internal class LocationReportController(
     private var writer: Job? = null
     private val retiredWriters = mutableListOf<Job>()
     private var pendingReport: QueuedLocationReport? = null
+    private var latestLocation: cat.itur.app.core.model.Location? = null
+    private val cadence = MovementReportingCadence(dependencies.locationUpdateConfig)
 
     @Volatile
     var isActive = false
@@ -42,33 +45,21 @@ internal class LocationReportController(
 
     private val locationCallback: (Location) -> Unit = locationCallback@{ location ->
         callbacks.onLocationReceived(location)
-        val (reportGeneration, reportSequence) = synchronized(lock) {
-            generation to nextReportSequence++
-        }
-        val activityId = callbacks.ongoingActivityId() ?: return@locationCallback
-        val participant = callbacks.currentUser() ?: return@locationCallback
-        val measurement = dependencies.locationsRepository.newReportMeasurement()
-        measurement.stageStarted(LocationReportStage.CALLBACK_QUEUE)
-        measurement.stageFinished(LocationReportStage.CALLBACK_QUEUE)
         val normalized = try {
-            measurement.stageStarted(LocationReportStage.NORMALIZATION)
             location.toIturLocation()
         } catch (_: Exception) {
-            measurement.complete(LocationReportOutcome.FAILED)
             return@locationCallback
-        } finally {
-            measurement.stageFinished(LocationReportStage.NORMALIZATION)
         }
-        enqueue(
-            QueuedLocationReport(
-                participant.id,
-                activityId,
-                normalized,
-                measurement,
-                reportGeneration,
-                reportSequence,
-            ),
-        )
+        val destinationAvailable = callbacks.ongoingActivityId() != null && callbacks.currentUser() != null
+        val shouldReport = synchronized(lock) {
+            latestLocation = normalized
+            isActive &&
+                destinationAvailable &&
+                cadence.shouldReport(normalized.speedMetersPerSecond, dependencies.clockMillis())
+        }
+        if (shouldReport && !queue(normalized)) {
+            synchronized(lock) { cadence.resetMovement() }
+        }
     }
 
     @Suppress("TooGenericExceptionCaught")
@@ -76,6 +67,7 @@ internal class LocationReportController(
         synchronized(lock) {
             if (isActive) return
             isActive = true
+            cadence.resetMovement()
         }
         Log.d("MapScreen", "Requesting location updates")
         try {
@@ -98,6 +90,18 @@ internal class LocationReportController(
         }
         invalidate()
         dependencies.locationClient.removeUpdates(locationCallback)
+    }
+
+    /** Sends the latest fix at the earliest service-throttle-safe instant. */
+    fun reportLatestNow(resetMovement: Boolean = false) {
+        val location = synchronized(lock) {
+            if (resetMovement) cadence.resetMovement()
+            if (!isActive || !cadence.requestImmediate(dependencies.clockMillis())) null else latestLocation
+        }
+        if (location == null) return
+        if (!queue(location)) {
+            synchronized(lock) { cadence.resetMovement() }
+        }
     }
 
     fun enqueue(report: QueuedLocationReport) {
@@ -145,6 +149,31 @@ internal class LocationReportController(
         cancelPending().joinAll()
     }
 
+    private fun queue(location: cat.itur.app.core.model.Location): Boolean {
+        val destination = callbacks.ongoingActivityId()?.let { activityId ->
+            callbacks.currentUser()?.let { participant -> activityId to participant }
+        } ?: return false
+        val measurement = dependencies.locationsRepository.newReportMeasurement()
+        measurement.stageStarted(LocationReportStage.CALLBACK_QUEUE)
+        val (reportGeneration, reportSequence) = synchronized(lock) {
+            generation to nextReportSequence++
+        }
+        measurement.stageFinished(LocationReportStage.CALLBACK_QUEUE)
+        measurement.stageStarted(LocationReportStage.NORMALIZATION)
+        measurement.stageFinished(LocationReportStage.NORMALIZATION)
+        enqueue(
+            QueuedLocationReport(
+                destination.second.id,
+                destination.first,
+                location,
+                measurement,
+                reportGeneration,
+                reportSequence,
+            ),
+        )
+        return true
+    }
+
     private suspend fun drain(first: QueuedLocationReport, writerGeneration: Long) {
         val activeWriter = currentCoroutineContext().job
         var report = first
@@ -176,6 +205,7 @@ internal data class LocationReportDependencies(
     val locationClient: LocationClient,
     val locationUpdateConfig: LocationUpdateConfig,
     val scope: CoroutineScope,
+    val clockMillis: () -> Long = SystemClock::elapsedRealtime,
 )
 
 internal data class LocationReportCallbacks(

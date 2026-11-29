@@ -100,7 +100,10 @@ internal class ParticipantSignalController(
             }
             if (callbacks.currentContext() != request.context) return
             when (result) {
-                is DataResult.Success -> signalUpdated(result.data, request.context.userId)
+                is DataResult.Success -> {
+                    callbacks.onSignalSent()
+                    signalUpdated(result.data, request.context.userId)
+                }
                 is DataResult.Error -> signalFailed(result.message)
                 is DataResult.NotFound -> signalFailed("Activity ${result.id} was not found")
             }
@@ -158,6 +161,7 @@ internal data class ParticipantSignalCallbacks(
     val currentContext: () -> ParticipantSignalContext?,
     val onActivityUpdated: (IturActivity) -> Unit,
     val onFailure: (IturActivityId, Exception) -> Unit,
+    val onSignalSent: () -> Unit = {},
 )
 
 internal data class ParticipantSignalContext(

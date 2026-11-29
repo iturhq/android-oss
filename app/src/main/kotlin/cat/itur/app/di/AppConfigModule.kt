@@ -41,6 +41,11 @@ object AppConfigModule {
     @Provides
     fun provideLocationUpdateConfig(): LocationUpdateConfig = LocationUpdateConfig(
         updateIntervalMillis = 2_000L,
+        movingReportIntervalMillis = 2_000L,
+        stoppedReportIntervalMillis = 10_000L,
+        movingSpeedThresholdMetersPerSecond = 2.0f,
+        stoppedDwellMillis = 10_000L,
+        staleMarkerAfterMillis = 30_000L,
     )
 }
 

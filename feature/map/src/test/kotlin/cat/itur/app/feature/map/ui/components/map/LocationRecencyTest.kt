@@ -10,6 +10,7 @@ import cat.itur.app.core.domain.id.UserId
 import cat.itur.app.core.model.Location
 import cat.itur.app.core.model.ParticipantLocation
 import cat.itur.app.core.model.ParticipantSignal
+import cat.itur.app.feature.map.config.LocationUpdateConfig
 import io.mockk.mockk
 import java.util.Date
 import kotlin.test.Test
@@ -54,6 +55,18 @@ class LocationRecencyTest {
         assertEquals(LocationRecency.CURRENT, location(now - 14_999L).recency(now))
         assertEquals(LocationRecency.AGING, location(now - 15_000L).recency(now))
         assertEquals(LocationRecency.STALE, location(now - 30_000L).recency(now))
+    }
+
+    @Test
+    fun `stopped cadence never marks a rider stale before the next report`() {
+        val config = LocationUpdateConfig(updateIntervalMillis = 2_000L)
+        val thresholds = LocationRecencyThresholds(staleAfterMillis = config.staleMarkerAfterMillis)
+
+        repeat(4) { interval ->
+            val reportAt = interval * config.stoppedReportIntervalMillis
+            val justBeforeNextReport = reportAt + config.stoppedReportIntervalMillis - 1L
+            assertTrue(location(reportAt).recency(justBeforeNextReport, thresholds) != LocationRecency.STALE)
+        }
     }
 
     @Test

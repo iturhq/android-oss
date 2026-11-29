@@ -47,6 +47,7 @@ import cat.itur.app.feature.map.health.BackendHealthRecoveryCoordinator
 import cat.itur.app.feature.map.health.MapStyleRendererHealthReporter
 import cat.itur.app.feature.map.notifications.BroadcastNotifier
 import cat.itur.app.feature.map.ui.MapUiState.Ongoing
+import cat.itur.app.feature.map.ui.components.map.LocationRecencyThresholds
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -144,6 +145,7 @@ constructor(
         callbacks = ParticipantSignalCallbacks(
             currentContext = ::participantSignalContext,
             onActivityUpdated = ::updateOngoingActivity,
+            onSignalSent = { locationReports.reportLatestNow() },
             onFailure = { activityId, failure ->
                 Log.e("MapViewModel", "Failed to update safety signal for activity $activityId", failure)
                 reportBackendFailure(failure)
@@ -184,6 +186,9 @@ constructor(
             onLocationReceived = _lastLocation::postValue,
             writeReport = ::writeLocationReport,
         ),
+    )
+    internal val locationRecencyThresholds = LocationRecencyThresholds(
+        staleAfterMillis = locationUpdateConfig.staleMarkerAfterMillis,
     )
 
     fun reportMapStyleLoadFailed() = mapStyleRendererHealthReporter.styleLoadFailed()
@@ -920,7 +925,8 @@ constructor(
     private suspend fun triggerOngoingState(activity: IturActivity) {
         val generation = identityGeneration
         currentCoroutineContext().ensureActive()
-        if (_ongoingActivityId.value != activity.id) {
+        val activityChanged = _ongoingActivityId.value != activity.id
+        if (activityChanged) {
             locationReports.invalidate()
             mutableLocationReportRecovery.value = null
         }
@@ -959,6 +965,7 @@ constructor(
             "MapViewModel",
             "User ${currentUser.value} joined activity ${activity.id}",
         )
+        if (activityChanged) locationReports.reportLatestNow(resetMovement = true)
     }
 
     private suspend fun reconcileCurrentLocations(
