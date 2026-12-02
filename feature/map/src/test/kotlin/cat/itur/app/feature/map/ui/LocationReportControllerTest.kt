@@ -74,6 +74,41 @@ class LocationReportControllerTest {
     }
 
     @Test
+    fun `request before first fix preserves the immediate report`() = runTest {
+        val measurement = Measurement()
+        val repository = mockk<LocationRepository>(relaxed = true) {
+            every { newReportMeasurement() } returns measurement
+        }
+        val locationClient = CapturingLocationClient()
+        val written = mutableListOf<Location>()
+        val controller = LocationReportController(
+            dependencies = LocationReportDependencies(
+                locationsRepository = repository,
+                locationClient = locationClient,
+                locationUpdateConfig = LocationUpdateConfig(updateIntervalMillis = 2_000L),
+                scope = this,
+                clockMillis = { 1_000L },
+            ),
+            callbacks = LocationReportCallbacks(
+                ongoingActivityId = { TestFixtures.ONGOING_ACTIVITY_ID },
+                currentUser = { User.AnonymousUser(TestFixtures.PARTICIPANT_1_ID) },
+                onLocationReceived = {},
+                writeReport = { report ->
+                    written += report.location
+                    report.measurement.complete(LocationReportOutcome.SUCCESS)
+                },
+            ),
+        )
+        controller.start()
+
+        controller.reportLatestNow(resetMovement = true)
+        locationClient.callback(androidLocation(speedMetersPerSecond = 0f))
+        withTimeout(5_000L) { measurement.completed.await() }
+
+        assertEquals(listOf(2.17), written.map(Location::longitude))
+    }
+
+    @Test
     fun `GIVEN a fix arrives as its writer retires THEN a new writer drains it`() = runTest {
         val writtenLongitudes = ConcurrentLinkedQueue<Double>()
         val releaseCount = AtomicInteger()

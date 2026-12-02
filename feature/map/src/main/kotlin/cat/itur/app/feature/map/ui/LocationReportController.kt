@@ -98,7 +98,12 @@ internal class LocationReportController(
     fun reportLatestNow(resetMovement: Boolean = false) {
         val location = synchronized(lock) {
             if (resetMovement) cadence.resetMovement()
-            if (!isActive || !cadence.requestImmediate(dependencies.clockMillis())) null else latestLocation
+            val latest = latestLocation
+            if (!isActive || latest == null) {
+                null
+            } else {
+                latest.takeIf { cadence.requestImmediate(dependencies.clockMillis()) }
+            }
         }
         if (location == null) return
         if (!queue(location)) {
