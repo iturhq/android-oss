@@ -13,7 +13,7 @@
     "systemImage": "system-images;android-35;google_apis;x86_64",
     "systemImageRevision": "9",
     "device": "pixel_2",
-    "bootTimeout": "5m",
+    "bootTimeout": "10m",
     "graphicsMode": "host-gpu"
   },
   "hooks": {
