@@ -181,6 +181,10 @@ class CanonicalUseCasesTest {
         // "start a brand new activity" flow with a activity the test itself never asked for.
         activities.replaceActivities(emptyList())
         signIn()
+        // The seeded fixture can leave the prior ongoing controls composed while the
+        // sign-in transition settles. Observe the fresh idle state first so the
+        // following ongoing controls belong to the activity created by this helper.
+        waitForTag("start_activity_fab")
         composeRule.onNodeWithTag("start_activity_fab").performClick()
         waitForTag("show_qr_fab")
         composeRule.waitUntil(timeoutMillis = 10_000) { locationClient.hasActiveRequest }
@@ -874,11 +878,12 @@ class CanonicalUseCasesTest {
     fun participantMarkerTransitionsToAccessibleStalePresentation() {
         users.current = users.participant
         locations.recordedAt = Date()
+        val staleAfterMillis = 60_000L
         launch(
             initialTag = "hail_organiser_fab",
             recencyThresholds = LocationRecencyThresholds(
-                agingAfterMillis = 15_000L,
-                staleAfterMillis = 20_000L,
+                agingAfterMillis = 45_000L,
+                staleAfterMillis = staleAfterMillis,
             ),
         )
 
@@ -886,7 +891,7 @@ class CanonicalUseCasesTest {
             .assertExists()
         locations.setRecordedAt(
             TestFixtures.ONGOING_ACTIVITY_ID,
-            Date(System.currentTimeMillis() - 20_000L),
+            Date(System.currentTimeMillis() - staleAfterMillis),
         )
         composeRule.waitUntil(timeoutMillis = 10_000L) {
             composeRule.onAllNodesWithContentDescription(
