@@ -330,6 +330,11 @@ class ScenarioLocationRepository(
         publish(activityId)
     }
 
+    fun setRecordedAt(activityId: IturActivityId, value: Date?) {
+        recordedAt = value
+        publish(activityId)
+    }
+
     override suspend fun updateForParticipant(
         userId: UserId,
         activityId: IturActivityId,

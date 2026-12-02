@@ -183,6 +183,7 @@ class CanonicalUseCasesTest {
         signIn()
         composeRule.onNodeWithTag("start_activity_fab").performClick()
         waitForTag("show_qr_fab")
+        composeRule.waitUntil(timeoutMillis = 10_000) { locationClient.hasActiveRequest }
     }
 
     private fun joinAsParticipant() {
@@ -876,9 +877,6 @@ class CanonicalUseCasesTest {
         launch(
             initialTag = "hail_organiser_fab",
             recencyThresholds = LocationRecencyThresholds(
-                // API 29 may take several seconds to initialise MapLibre before the
-                // first semantics assertion. Keep the fixture current long enough
-                // to observe that state, then exercise the real clock transition.
                 agingAfterMillis = 15_000L,
                 staleAfterMillis = 20_000L,
             ),
@@ -886,7 +884,11 @@ class CanonicalUseCasesTest {
 
         composeRule.onNodeWithContentDescription("location is current", substring = true)
             .assertExists()
-        composeRule.waitUntil(timeoutMillis = 25_000L) {
+        locations.setRecordedAt(
+            TestFixtures.ONGOING_ACTIVITY_ID,
+            Date(System.currentTimeMillis() - 20_000L),
+        )
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
             composeRule.onAllNodesWithContentDescription(
                 "location is stale",
                 substring = true,
