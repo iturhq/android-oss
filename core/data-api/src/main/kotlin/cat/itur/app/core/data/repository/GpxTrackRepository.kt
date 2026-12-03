@@ -7,6 +7,7 @@ package cat.itur.app.core.data.repository
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Build
 import android.os.Trace
 import cat.itur.app.core.model.GpxLine
 import cat.itur.app.core.model.GpxParseResult
@@ -135,6 +136,7 @@ class PersistedGpxTrackRepository(
 }
 
 private inline fun <T> traced(name: String, block: () -> T): T {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.JELLY_BEAN_MR2) return block()
     Trace.beginSection(name)
     return try {
         block()
