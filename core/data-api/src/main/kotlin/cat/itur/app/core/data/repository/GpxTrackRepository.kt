@@ -105,6 +105,7 @@ class PersistedGpxTrackRepository(
         state.value = track
     }
 
+    @Suppress("MaxLineLength")
     private fun preferences(): SharedPreferences = applicationContext.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
 
     private fun GpxTrack.encode() = lines.joinToString(";") { line ->
