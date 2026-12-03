@@ -13,9 +13,9 @@ import cat.itur.app.core.model.GpxParseResult
 import cat.itur.app.core.model.GpxPoint
 import cat.itur.app.core.model.GpxTrack
 import cat.itur.app.core.model.MAX_GPX_BYTES
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -75,7 +75,7 @@ class GpxIntentImporterTest {
         val repository = InMemoryGpxTrackRepository()
         val firstStarted = java.util.concurrent.CountDownLatch(1)
         val releaseFirst = java.util.concurrent.CountDownLatch(1)
-        val first = async {
+        val first = async(start = CoroutineStart.UNDISPATCHED) {
             repository.importTrack {
                 firstStarted.countDown()
                 check(releaseFirst.await(5, java.util.concurrent.TimeUnit.SECONDS))
@@ -83,12 +83,11 @@ class GpxIntentImporterTest {
             }
         }
         check(firstStarted.await(5, java.util.concurrent.TimeUnit.SECONDS))
-        val second = async {
+        val second = async(start = CoroutineStart.UNDISPATCHED) {
             repository.importTrack {
                 GpxParseResult.Success(track(3.0, 4.0))
             }
         }
-        yield()
         releaseFirst.countDown()
 
         assertEquals(GpxImportResult.Imported, first.await())
