@@ -50,7 +50,7 @@ class GpxIntentImporterTest {
 
         assertEquals(
             GpxImportResult.Rejected,
-            repository.importFrom(viewIntent(gpxFile("oversized.gpx", " ".repeat(MAX_GPX_BYTES + 1))), context.contentResolver),
+            repository.importFrom(viewIntent(oversizedGpxFile()), context.contentResolver),
         )
         assertEquals(existing, repository.track.value)
     }
@@ -100,6 +100,18 @@ class GpxIntentImporterTest {
     private fun shareIntent(file: File) = Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, Uri.fromFile(file))
 
     private fun gpxFile(name: String, content: String): File = File(context.cacheDir, name).apply { writeText(content) }
+
+    private fun oversizedGpxFile(): File = File(context.cacheDir, "oversized.gpx").apply {
+        outputStream().buffered().use { output ->
+            val chunk = ByteArray(8192) { ' '.code.toByte() }
+            var remaining = MAX_GPX_BYTES + 1
+            while (remaining > 0) {
+                val count = minOf(remaining, chunk.size)
+                output.write(chunk, 0, count)
+                remaining -= count
+            }
+        }
+    }
 
     private fun gpx(latitude: Double, longitude: Double) = "<gpx xmlns=\"http://www.topografix.com/GPX/1/1\"><rte><rtept lat=\"$latitude\" lon=\"$longitude\"/></rte></gpx>"
 
