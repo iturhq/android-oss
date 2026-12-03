@@ -57,7 +57,9 @@ class GpxParserTest {
         val empty = gpx("1/1", "")
         assertEquals(0, parse(empty.dropLast(6) + " ".repeat(MAX_GPX_BYTES - empty.length) + "</gpx>").lines.size)
         val points = "<trkpt lat=\"1\" lon=\"2\"/>".repeat(MAX_GPX_POINTS)
-        assertEquals(MAX_GPX_POINTS, parse(gpx("1/1", "<trk><trkseg>$points</trkseg></trk>")).lines.single().points.size)
+        val parsedPoints = parse(gpx("1/1", "<trk><trkseg>$points</trkseg></trk>"))
+            .lines.single().points.size
+        assertEquals(MAX_GPX_POINTS, parsedPoints)
     }
 
     private fun parse(xml: String): GpxTrack {
