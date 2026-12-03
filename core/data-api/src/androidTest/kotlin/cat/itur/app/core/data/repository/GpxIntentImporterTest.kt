@@ -8,9 +8,14 @@ package cat.itur.app.core.data.repository
 import android.content.Intent
 import android.net.Uri
 import androidx.test.platform.app.InstrumentationRegistry
+import cat.itur.app.core.model.GpxLine
+import cat.itur.app.core.model.GpxParseResult
+import cat.itur.app.core.model.GpxPoint
 import cat.itur.app.core.model.GpxTrack
 import cat.itur.app.core.model.MAX_GPX_BYTES
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -56,9 +61,39 @@ class GpxIntentImporterTest {
         repository.setTrack(null)
         repository.importFrom(viewIntent(gpxFile("persisted.gpx", gpx(5.0, 6.0))), context.contentResolver)
 
-        assertEquals(repository.track.value, PersistedGpxTrackRepository(context).track.value)
+        val restored = PersistedGpxTrackRepository(context)
+        restored.restore()
+        assertEquals(repository.track.value, restored.track.value)
         repository.setTrack(null)
-        assertNull(PersistedGpxTrackRepository(context).track.value)
+        val cleared = PersistedGpxTrackRepository(context)
+        cleared.restore()
+        assertNull(cleared.track.value)
+    }
+
+    @Test
+    fun serializesRapidImportsInArrivalOrder() = runBlocking {
+        val repository = InMemoryGpxTrackRepository()
+        val firstStarted = java.util.concurrent.CountDownLatch(1)
+        val releaseFirst = java.util.concurrent.CountDownLatch(1)
+        val first = async {
+            repository.importTrack {
+                firstStarted.countDown()
+                check(releaseFirst.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                GpxParseResult.Success(track(1.0, 2.0))
+            }
+        }
+        check(firstStarted.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        val second = async {
+            repository.importTrack {
+                GpxParseResult.Success(track(3.0, 4.0))
+            }
+        }
+        yield()
+        releaseFirst.countDown()
+
+        assertEquals(GpxImportResult.Imported, first.await())
+        assertEquals(GpxImportResult.Imported, second.await())
+        assertEquals(3.0, repository.track.value?.lines?.single()?.points?.single()?.latitude)
     }
 
     private fun viewIntent(file: File) = Intent(Intent.ACTION_VIEW, Uri.fromFile(file))
@@ -68,4 +103,6 @@ class GpxIntentImporterTest {
     private fun gpxFile(name: String, content: String): File = File(context.cacheDir, name).apply { writeText(content) }
 
     private fun gpx(latitude: Double, longitude: Double) = "<gpx xmlns=\"http://www.topografix.com/GPX/1/1\"><rte><rtept lat=\"$latitude\" lon=\"$longitude\"/></rte></gpx>"
+
+    private fun track(latitude: Double, longitude: Double) = GpxTrack(listOf(GpxLine(listOf(GpxPoint(latitude, longitude)))))
 }

@@ -60,21 +60,28 @@ class GpxClearActionTest {
         composeRule.onNodeWithText("Cancel").performClick()
 
         composeRule.onNodeWithTag("clear_gpx_track_button").assertIsDisplayed()
-        assertNotNull(PersistedGpxTrackRepository(context).track.value)
+        assertNotNull(restoredTrack())
 
         composeRule.onNodeWithTag("clear_gpx_track_button").assertIsDisplayed().performClick()
         composeRule.onNodeWithText("Clear track").performClick()
 
         composeRule.waitUntil(5_000) {
-            PersistedGpxTrackRepository(context).track.value == null
+            restoredTrack() == null
         }
         composeRule.onAllNodesWithTag("clear_gpx_track_button").assertCountEquals(0)
-        assertNull(PersistedGpxTrackRepository(context).track.value)
+        assertNull(restoredTrack())
     }
 
     private fun setTrack(track: GpxTrack?) {
         runBlocking { repository.setTrack(track) }
         composeRule.waitForIdle()
+    }
+
+    private fun restoredTrack(): GpxTrack? = runBlocking {
+        PersistedGpxTrackRepository(context).run {
+            restore()
+            track.value
+        }
     }
 
     private fun track() = GpxTrack(

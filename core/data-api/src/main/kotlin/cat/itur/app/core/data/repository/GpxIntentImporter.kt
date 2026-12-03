@@ -10,7 +10,6 @@ package cat.itur.app.core.data.repository
 import android.content.ContentResolver
 import android.content.Intent
 import android.net.Uri
-import cat.itur.app.core.model.GpxParseResult
 import cat.itur.app.core.model.GpxParser
 import java.io.File
 
@@ -22,20 +21,10 @@ sealed interface GpxImportResult {
 
 /** Reads exactly the temporary URI permission supplied by Android's open/share intent. */
 suspend fun GpxTrackRepository.importFrom(intent: Intent, resolver: ContentResolver): GpxImportResult {
-    val uri = intent.gpxUri() ?: return GpxImportResult.Ignored
-    return importUri(uri, resolver)
-}
-
-private suspend fun GpxTrackRepository.importUri(uri: Uri, resolver: ContentResolver): GpxImportResult {
-    val parsed = runCatching { uri.openInputStream(resolver)?.use(GpxParser::parse) }.getOrNull()
-        ?: return GpxImportResult.Rejected
-    return when (parsed) {
-        is GpxParseResult.Success -> {
-            setTrack(parsed.track)
-            GpxImportResult.Imported
-        }
-        is GpxParseResult.Failure -> GpxImportResult.Rejected
+    val parse = intent.gpxUri()?.let { uri ->
+        { uri.openInputStream(resolver)?.use(GpxParser::parse) }
     }
+    return importTrack(parse)
 }
 
 private fun Uri.openInputStream(resolver: ContentResolver) = when (scheme) {
