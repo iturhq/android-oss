@@ -7,15 +7,23 @@ package cat.itur.app.feature.map
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import cat.itur.app.core.domain.id.IturActivityId
 import cat.itur.app.core.ui.theme.IturTheme
+import cat.itur.app.feature.map.ui.QrDisplayUrl
+import cat.itur.app.feature.map.ui.components.qrdisplay.QRDisplaySheet
 import cat.itur.app.feature.map.ui.components.qrdisplay.QRImage
 import cat.itur.app.feature.map.ui.localizedMapMessage
 import dagger.hilt.android.testing.HiltAndroidRule
@@ -78,6 +86,38 @@ class MapMessageAndQrTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Could not generate a QR code").assertIsDisplayed()
 
+        composeRule.waitUntil(10_000) {
+            composeRule.onAllNodesWithTag("activity_qr_image").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("activity_qr_image").assertIsDisplayed()
+    }
+
+    @Test
+    fun qrDisplayWaitsForReadinessAndExposesRetryWithoutPresentingPlaintext() {
+        var state by mutableStateOf<QrDisplayUrl>(QrDisplayUrl.Loading)
+        var retried = false
+        composeRule.setContent {
+            IturTheme {
+                QRDisplaySheet(
+                    activityId = IturActivityId("QrReadiness000000001"),
+                    onDismissRequest = {},
+                    qrUrl = { state },
+                )
+            }
+        }
+
+        composeRule.onAllNodesWithTag("activity_qr_image").assertCountEquals(0)
+        composeRule.runOnIdle {
+            state = QrDisplayUrl.Failed { retried = true }
+        }
+        composeRule.onNodeWithText("Service unavailable").assertIsDisplayed()
+        composeRule.onNodeWithText("Try again").performClick()
+        composeRule.runOnIdle { check(retried) }
+        composeRule.onAllNodesWithTag("activity_qr_image").assertCountEquals(0)
+
+        composeRule.runOnIdle {
+            state = QrDisplayUrl.Ready("https://itur.cat/t/itur/a/QrReadiness000000001?k=key")
+        }
         composeRule.waitUntil(10_000) {
             composeRule.onAllNodesWithTag("activity_qr_image").fetchSemanticsNodes().isNotEmpty()
         }

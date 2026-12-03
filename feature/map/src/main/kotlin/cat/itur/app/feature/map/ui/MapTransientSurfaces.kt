@@ -154,7 +154,7 @@ private fun RecoverableErrorSurface(uiState: MapUiState) {
 private fun QrDisplaySurface(
     ongoingActivityId: IturActivityId?,
     interaction: MapInteractionState,
-    qrDisplayUrl: (IturActivityId) -> String,
+    qrDisplayUrl: @Composable (IturActivityId) -> QrDisplayUrl,
 ) {
     if (interaction.showQrDisplaySheet) {
         ongoingActivityId?.let {
