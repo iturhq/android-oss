@@ -44,7 +44,7 @@ class QrCameraPerformanceTest {
         }
         val session = QrCameraSession(runtime, lifecycleOwner)
 
-        val mainWaitNanos = AtomicReference(0L)
+        val mainWaitNanos = AtomicLong()
         instrumentation.runOnMainSync {
             val started = SystemClock.elapsedRealtimeNanos()
             repeat(RECOMPOSITIONS) {
@@ -53,6 +53,7 @@ class QrCameraPerformanceTest {
             mainWaitNanos.set(SystemClock.elapsedRealtimeNanos() - started)
         }
         check(runtime.analysisProbe.await(5, TimeUnit.SECONDS)) { "Analysis executor probe timed out" }
+        check(runtime.bindLatch.await(5, TimeUnit.SECONDS)) { "Camera binding timed out" }
 
         val analysisExecutor = Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "perf-5b6b-analysis")
@@ -78,6 +79,13 @@ class QrCameraPerformanceTest {
         val firstDecodeMillis = (decoder.firstDecodeNanos.get() - decodeStarted) / NANOS_PER_MILLI
 
         val closedFrames = frames.sumOf { it.closeCount.get() } + nullFrame.closeCount.get()
+        check(runtime.providerCount.get() == 1)
+        check(runtime.prepareCount.get() == 1)
+        check(runtime.bindCount.get() == 1)
+        check(closedFrames == frames.size + 1)
+        check(delivered.get() == 0) { "A stale decoded frame was delivered" }
+        check(runtime.preparationThread.get() != "main")
+        check(runtime.analysisThread.get() != "main")
         Log.i(
             TAG,
             "PERF_5B6B_METRICS " +
@@ -96,9 +104,55 @@ class QrCameraPerformanceTest {
         )
 
         instrumentation.runOnMainSync(session::dispose)
-        analyzer.close()
-        analysisExecutor.shutdownNow()
+        val analyzerClosed = CountDownLatch(1)
+        analysisExecutor.execute { analyzer.close(analyzerClosed::countDown) }
+        check(analyzerClosed.await(5, TimeUnit.SECONDS)) { "Analyzer close timed out" }
+        analysisExecutor.shutdown()
         runtime.close()
+    }
+
+    @Test
+    fun cancellationBeforeProviderReadinessNeverBinds() {
+        val runtime = RecordingRuntime(PROVIDER_DELAY_MILLIS * 4)
+        val owner = RecordingLifecycleOwner()
+        val preview = AtomicReference<PreviewView>()
+        instrumentation.runOnMainSync {
+            owner.moveTo(Lifecycle.State.STARTED)
+            preview.set(PreviewView(ApplicationProvider.getApplicationContext()))
+        }
+        val session = QrCameraSession(runtime, owner)
+        instrumentation.runOnMainSync {
+            session.start(preview.get()) { error("Cancelled scanner delivered a result") }
+            session.dispose()
+        }
+
+        check(runtime.providerCallback.await(5, TimeUnit.SECONDS)) { "Provider callback timed out" }
+        check(runtime.bindCount.get() == 0)
+        check(runtime.camera.closeLatch.await(5, TimeUnit.SECONDS)) { "Cancelled camera close timed out" }
+        runtime.close()
+    }
+
+    @Test
+    fun rotationAndReopenEachBindOnlyOnce() {
+        repeat(2) {
+            val runtime = RecordingRuntime(0)
+            val owner = RecordingLifecycleOwner()
+            val preview = AtomicReference<PreviewView>()
+            instrumentation.runOnMainSync {
+                owner.moveTo(Lifecycle.State.STARTED)
+                preview.set(PreviewView(ApplicationProvider.getApplicationContext()))
+            }
+            val session = QrCameraSession(runtime, owner)
+            instrumentation.runOnMainSync {
+                repeat(RECOMPOSITIONS) { session.start(preview.get()) {} }
+            }
+            check(runtime.bindLatch.await(5, TimeUnit.SECONDS)) { "Camera binding timed out" }
+            check(runtime.bindCount.get() == 1)
+            instrumentation.runOnMainSync(session::dispose)
+            check(runtime.camera.closeLatch.await(5, TimeUnit.SECONDS)) { "Camera close timed out" }
+            check(runtime.unbindCount.get() == 1)
+            runtime.close()
+        }
     }
 
     private class RecordingLifecycleOwner : LifecycleOwner {
@@ -113,15 +167,19 @@ class QrCameraPerformanceTest {
     private class RecordingRuntime(providerDelayMillis: Long) : QrCameraRuntime {
         private val scheduler: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor()
         private val request = DelayedProviderRequest(scheduler, providerDelayMillis)
+        val camera = RecordingCamera()
         override val mainExecutor: Executor = ContextCompat.getMainExecutor(
             ApplicationProvider.getApplicationContext(),
         )
         val providerCount = AtomicInteger()
         val prepareCount = AtomicInteger()
         val bindCount = AtomicInteger()
+        val unbindCount = AtomicInteger()
         val preparationThread = AtomicReference<String>()
         val analysisThread = AtomicReference<String>()
         val analysisProbe = CountDownLatch(1)
+        val bindLatch = CountDownLatch(1)
+        val providerCallback = request.callbackDispatched
 
         override fun requestProvider(): QrCameraProviderRequest {
             providerCount.incrementAndGet()
@@ -135,11 +193,9 @@ class QrCameraPerformanceTest {
         ): QrPreparedCamera {
             prepareCount.incrementAndGet()
             preparationThread.set(Thread.currentThread().name)
-            analysisExecutor.execute {
-                analysisThread.set(Thread.currentThread().name)
-                analysisProbe.countDown()
-            }
-            return RecordingCamera
+            analysisThread.set(Thread.currentThread().name)
+            analysisProbe.countDown()
+            return camera
         }
 
         override fun bind(
@@ -149,19 +205,24 @@ class QrCameraPerformanceTest {
             previewView: PreviewView,
         ) {
             bindCount.incrementAndGet()
+            bindLatch.countDown()
         }
 
-        override fun unbind(provider: QrCameraProvider, camera: QrPreparedCamera) = Unit
+        override fun unbind(provider: QrCameraProvider, camera: QrPreparedCamera) {
+            camera.stopAnalysis()
+            unbindCount.incrementAndGet()
+        }
 
         fun close() = scheduler.shutdownNow()
     }
 
     private class DelayedProviderRequest(
-        scheduler: ScheduledExecutorService,
-        delayMillis: Long,
+        private val scheduler: ScheduledExecutorService,
+        private val delayMillis: Long,
     ) : QrCameraProviderRequest {
         private val ready = CountDownLatch(1)
         private val provider = object : QrCameraProvider {}
+        val callbackDispatched = CountDownLatch(1)
 
         init {
             scheduler.schedule(ready::countDown, delayMillis, TimeUnit.MILLISECONDS)
@@ -177,16 +238,29 @@ class QrCameraPerformanceTest {
             onSuccess: (QrCameraProvider) -> Unit,
             onFailure: (Throwable) -> Unit,
         ) {
-            executor.execute {
-                runCatching { await() }
-                    .onSuccess(onSuccess)
-                    .onFailure(onFailure)
-            }
+            scheduler.schedule(
+                {
+                    executor.execute {
+                        runCatching { onSuccess(provider) }
+                            .onFailure(onFailure)
+                        callbackDispatched.countDown()
+                    }
+                },
+                delayMillis,
+                TimeUnit.MILLISECONDS,
+            )
         }
     }
 
-    private object RecordingCamera : QrPreparedCamera {
-        override fun close() = Unit
+    private class RecordingCamera : QrPreparedCamera {
+        val closeLatch = CountDownLatch(1)
+
+        override fun stopAnalysis() = Unit
+
+        override fun close(onClosed: () -> Unit) {
+            onClosed()
+            closeLatch.countDown()
+        }
     }
 
     private class RecordingFrame(hasImage: Boolean) : QrFrame {

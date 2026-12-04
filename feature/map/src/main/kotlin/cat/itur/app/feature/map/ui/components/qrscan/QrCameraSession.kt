@@ -21,23 +21,174 @@ import com.google.mlkit.vision.barcode.BarcodeScanner
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
 import java.util.concurrent.Executor
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 internal class QrCameraSession(
     private val runtime: QrCameraRuntime,
     private val lifecycleOwner: LifecycleOwner,
+    private val analysisExecutor: ExecutorService = newQrAnalysisExecutor(),
 ) {
+    private val lock = Any()
     private val providerRequest = runtime.requestProvider()
+    private var generation = 0L
+    private var started = false
+    private var disposed = false
+    private var bound = false
+    private var provider: QrCameraProvider? = null
+    private var camera: QrPreparedCamera? = null
+    private var pendingCamera: QrPreparedCamera? = null
+    private var previewView: PreviewView? = null
+    private var onScanSuccess: (String) -> Unit = {}
 
     fun start(
         previewView: PreviewView,
         onScanSuccess: (String) -> Unit,
     ) {
-        val provider = providerRequest.await()
-        val camera = runtime.prepare(runtime.mainExecutor, onScanSuccess) { true }
-        runtime.bind(provider, lifecycleOwner, camera, previewView)
+        val activeGeneration = synchronized(lock) {
+            if (disposed) return
+            this.onScanSuccess = onScanSuccess
+            if (started) return
+            started = true
+            this.previewView = previewView
+            ++generation
+        }
+        providerRequest.onReady(
+            executor = runtime.mainExecutor,
+            onSuccess = { acceptProvider(activeGeneration, it) },
+            onFailure = { fail(activeGeneration, "Unable to acquire the QR camera provider", it) },
+        )
+        analysisExecutor.execute {
+            val prepared = runCatching {
+                runtime.prepare(
+                    analysisExecutor = analysisExecutor,
+                    onScanSuccess = { code -> deliver(activeGeneration, code) },
+                    isCurrent = { isCurrent(activeGeneration) },
+                )
+            }.getOrElse { error ->
+                runtime.mainExecutor.execute {
+                    fail(activeGeneration, "Unable to prepare the QR camera", error)
+                }
+                return@execute
+            }
+            val stale = synchronized(lock) {
+                if (isCurrentLocked(activeGeneration)) {
+                    pendingCamera = prepared
+                    false
+                } else {
+                    true
+                }
+            }
+            if (stale) {
+                prepared.close(analysisExecutor::shutdown)
+            } else {
+                runtime.mainExecutor.execute { acceptPrepared(activeGeneration, prepared) }
+            }
+        }
     }
 
-    fun dispose() = Unit
+    fun dispose() {
+        val cleanup = synchronized(lock) {
+            if (disposed) return
+            disposed = true
+            generation++
+            val result = Cleanup(provider, camera ?: pendingCamera, bound)
+            provider = null
+            camera = null
+            pendingCamera = null
+            bound = false
+            result
+        }
+        if (cleanup.bound && cleanup.provider != null && cleanup.camera != null) {
+            runtime.unbind(cleanup.provider, cleanup.camera)
+        }
+        cleanup.camera?.let { prepared ->
+            analysisExecutor.execute { prepared.close(analysisExecutor::shutdown) }
+        } ?: analysisExecutor.shutdown()
+    }
+
+    private fun acceptProvider(activeGeneration: Long, acquired: QrCameraProvider) {
+        synchronized(lock) {
+            if (!isCurrentLocked(activeGeneration)) return
+            provider = acquired
+        }
+        bindIfReady(activeGeneration)
+    }
+
+    private fun acceptPrepared(activeGeneration: Long, prepared: QrPreparedCamera) {
+        synchronized(lock) {
+            if (!isCurrentLocked(activeGeneration) || pendingCamera !== prepared) return
+            pendingCamera = null
+            camera = prepared
+        }
+        bindIfReady(activeGeneration)
+    }
+
+    private fun bindIfReady(activeGeneration: Long) {
+        val binding = synchronized(lock) {
+            val acquired = provider
+            val prepared = camera
+            val view = previewView
+            val dependenciesReady = acquired != null && prepared != null && view != null
+            if (isCurrentLocked(activeGeneration) && !bound && dependenciesReady) {
+                bound = true
+                Binding(acquired, prepared, view)
+            } else {
+                null
+            }
+        } ?: return
+        runCatching {
+            runtime.bind(binding.provider, lifecycleOwner, binding.camera, binding.previewView)
+        }.onFailure {
+            synchronized(lock) { bound = false }
+            fail(activeGeneration, "Unable to bind the QR camera", it)
+        }
+    }
+
+    private fun deliver(activeGeneration: Long, code: String) {
+        if (!isCurrent(activeGeneration)) return
+        runtime.mainExecutor.execute {
+            val callback = synchronized(lock) {
+                if (!isCurrentLocked(activeGeneration)) return@execute
+                onScanSuccess
+            }
+            callback(code)
+        }
+    }
+
+    private fun fail(activeGeneration: Long, message: String, error: Throwable) {
+        if (!isCurrent(activeGeneration)) return
+        Log.e("QRScanner", message, error)
+        dispose()
+    }
+
+    private fun isCurrent(activeGeneration: Long): Boolean = synchronized(lock) {
+        isCurrentLocked(activeGeneration)
+    }
+
+    private fun isCurrentLocked(activeGeneration: Long): Boolean {
+        val active = started && !disposed
+        return active && generation == activeGeneration
+    }
+
+    private data class Binding(
+        val provider: QrCameraProvider,
+        val camera: QrPreparedCamera,
+        val previewView: PreviewView,
+    )
+
+    private data class Cleanup(
+        val provider: QrCameraProvider?,
+        val camera: QrPreparedCamera?,
+        val bound: Boolean,
+    )
+
+    companion object {
+        private fun newQrAnalysisExecutor(): ExecutorService = Executors.newSingleThreadExecutor { task ->
+            Thread(task, "itur-qr-analysis").apply { isDaemon = true }
+        }
+    }
 }
 
 internal interface QrCameraRuntime {
@@ -74,7 +225,9 @@ internal interface QrCameraProviderRequest {
 internal interface QrCameraProvider
 
 internal interface QrPreparedCamera {
-    fun close()
+    fun stopAnalysis()
+
+    fun close(onClosed: () -> Unit)
 }
 
 internal interface QrFrame {
@@ -98,25 +251,90 @@ internal class QrFrameAnalyzer(
     private val onScanSuccess: (String) -> Unit,
     private val isCurrent: () -> Boolean,
 ) {
+    private val lock = Any()
+    private var inFlight = 0
+    private var closing = false
+    private var closed = false
+    private val closeCallbacks = mutableListOf<() -> Unit>()
+
+    @Suppress("TooGenericExceptionCaught")
     fun analyze(frame: QrFrame) {
-        if (frame.inputImage() != null) {
+        val closeOnce = AtomicBoolean()
+        fun closeFrame() {
+            if (closeOnce.compareAndSet(false, true)) frame.close()
+        }
+        if (frame.inputImage() == null) {
+            closeFrame()
+            return
+        }
+        val accepted = synchronized(lock) {
+            if (closing) {
+                false
+            } else {
+                inFlight++
+                true
+            }
+        }
+        if (!accepted) {
+            closeFrame()
+            return
+        }
+        try {
             decoder.process(
                 frame = frame,
                 onSuccess = { code ->
-                    code?.let {
+                    if (code != null && isCurrent()) {
                         // Never log the scanned content: a join URL is not guaranteed to be free
                         // of sensitive query data, such as a commercial extension embedding key
                         // material.
                         Log.d("QRScanner", "Found a QR code")
-                        onScanSuccess(it)
+                        onScanSuccess(code)
                     }
                 },
-                onComplete = frame::close,
+                onComplete = {
+                    if (closeOnce.compareAndSet(false, true)) {
+                        frame.close()
+                        completeFrame()
+                    }
+                },
             )
+        } catch (error: RuntimeException) {
+            if (closeOnce.compareAndSet(false, true)) {
+                frame.close()
+                completeFrame()
+            }
+            throw error
         }
     }
 
-    fun close() = decoder.close()
+    fun close(onClosed: () -> Unit) {
+        val closeNow = synchronized(lock) {
+            closeCallbacks += onClosed
+            closing = true
+            inFlight == 0 && !closed
+        }
+        if (closeNow) closeDecoder()
+    }
+
+    private fun completeFrame() {
+        val closeNow = synchronized(lock) {
+            inFlight--
+            closing && inFlight == 0 && !closed
+        }
+        if (closeNow) closeDecoder()
+    }
+
+    private fun closeDecoder() {
+        val callbacks = synchronized(lock) {
+            if (closed) return
+            closed = true
+            val callbacks = closeCallbacks.toList()
+            closeCallbacks.clear()
+            callbacks
+        }
+        decoder.close()
+        callbacks.forEach { it() }
+    }
 }
 
 internal class CameraXQrCameraRuntime(private val context: Context) : QrCameraRuntime {
@@ -164,6 +382,7 @@ internal class CameraXQrCameraRuntime(private val context: Context) : QrCameraRu
     override fun unbind(provider: QrCameraProvider, camera: QrPreparedCamera) {
         val cameraProvider = (provider as CameraXProvider).delegate
         val prepared = camera as CameraXPreparedCamera
+        prepared.stopAnalysis()
         cameraProvider.unbind(prepared.preview, prepared.analysis)
     }
 }
@@ -196,10 +415,11 @@ private class CameraXPreparedCamera(
     val analysis: ImageAnalysis,
     private val analyzer: QrFrameAnalyzer,
 ) : QrPreparedCamera {
-    override fun close() {
+    override fun stopAnalysis() {
         analysis.clearAnalyzer()
-        analyzer.close()
     }
+
+    override fun close(onClosed: () -> Unit) = analyzer.close(onClosed)
 }
 
 @androidx.annotation.OptIn(ExperimentalGetImage::class)
