@@ -43,14 +43,13 @@ data class LocationObservationPlan(
 }
 
 /** Performs the allocation and sorting needed to build a reusable membership plan. */
-fun LocationObservationScope.prepareObservationPlan(): LocationObservationPlan =
-    LocationObservationPlan(
-        activityId = activityId,
-        organizerId = organizerId,
-        memberIds = (participantIds + organizerId)
-            .distinct()
-            .sortedBy { it.value },
-    )
+fun LocationObservationScope.prepareObservationPlan(): LocationObservationPlan = LocationObservationPlan(
+    activityId = activityId,
+    organizerId = organizerId,
+    memberIds = (participantIds + organizerId)
+        .distinct()
+        .sortedBy { it.value },
+)
 
 /**
  * A repository to handle the locations of an ongoing activity's participants.
