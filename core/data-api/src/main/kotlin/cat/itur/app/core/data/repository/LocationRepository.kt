@@ -22,8 +22,35 @@ data class LocationObservationScope(
     val organizerId: UserId,
     val participantIds: List<UserId>,
 ) {
-    val memberIds: List<UserId> = (participantIds + organizerId).distinct()
+    /** Compatibility view; transports should prepare and retain [LocationObservationPlan]. */
+    val memberIds: List<UserId>
+        get() = (participantIds + organizerId).distinct()
 }
+
+/**
+ * Canonical, immutable membership input for one location-transport reconciliation.
+ *
+ * Preparation deduplicates the organiser and participants and establishes stable identifier
+ * ordering once, so transports can reuse the result for secure slot derivation and stale-member
+ * pruning. Callers must prepare this plan on their background planning boundary.
+ */
+data class LocationObservationPlan(
+    val activityId: IturActivityId,
+    val organizerId: UserId,
+    val memberIds: List<UserId>,
+) {
+    val memberIdValues: Set<String> = memberIds.mapTo(linkedSetOf()) { it.value }
+}
+
+/** Performs the allocation and sorting needed to build a reusable membership plan. */
+fun LocationObservationScope.prepareObservationPlan(): LocationObservationPlan =
+    LocationObservationPlan(
+        activityId = activityId,
+        organizerId = organizerId,
+        memberIds = (participantIds + organizerId)
+            .distinct()
+            .sortedBy { it.value },
+    )
 
 /**
  * A repository to handle the locations of an ongoing activity's participants.
