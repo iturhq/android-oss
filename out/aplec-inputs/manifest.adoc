@@ -1,0 +1,47 @@
+= ACTV-35F5 implementation release evidence
+
+Implementer:: `implementer-20261205-1559-6991`
+Recorded at:: 2026-12-05T16:22:06+01:00
+Result:: released; final Android completion gate failed to finalize
+
+== Checked revision
+
+* Android OSS `feature/actv` and isolated
+  `task/ACTV-35F5-implementer-20261205-1559-6991`:
+  `20fcbb76e80d7c97416a43cd3cd61a7a52132b94`.
+
+The task worktree was clean before the check; no source, SDK, service,
+commercial-client or documentation implementation was changed in this attempt.
+
+== Check
+
+The documented Windows fallback was selected because the available Android map
+unit-test setup is Windows-specific. The sandboxed invocation could not open
+the shared Gradle wrapper lock, so the same scoped command was retried through
+normal host execution review with JDK 17 and the Windows Android SDK:
+
+[source,powershell]
+----
+./gradlew.bat :feature:map:testDebugUnitTest --offline --no-configuration-cache --console=plain '-Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8'
+----
+
+The compile phase completed and test execution began. The map suite then
+reproduced pre-existing assertion failures and repeated `OutOfMemoryError`s in
+the Gradle test worker, which was launched with `-Xmx512m`; the worker and its
+wrapper remained live without finalizing XML results. After a bounded wait, only
+the two identified task-owned Gradle/JVM processes were terminated. No XML or
+HTML report was finalized. The concise terminal observations are retained in
+xref:map-unit-gate.txt[map-unit-gate.txt].
+
+No emulator, ADB command, SDK publication, deployment, release or paid
+operation occurred. Raw output remained in the operating-system temporary
+execution channel and was not retained after this concise evidence record was
+made.
+
+== Acceptance map
+
+[cols="1,2",options="header"]
+|===
+| Criterion | Result
+| 1--4 | Not re-established: the required final Android map unit gate did not complete, so the required instrumented phase was not started.
+|===

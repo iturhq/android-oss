@@ -1,0 +1,108 @@
+{
+  "schema": "itur-prerequisite-source-inputs/v1",
+  "store_id": "2b91216f-65f6-4338-8a2d-718bb1a74980",
+  "specification": "itur:system",
+  "revision_id": "451a5e49-3a79-48cb-8951-91255622ae41",
+  "spec_tree": "506104e320493f326e0625e88cb6b61a39eb4355",
+  "sources": [
+    {
+      "component": "android",
+      "revision": "e09b4096ea48db5db1d0791dd9f38e8af36e2cb3",
+      "origin": "https://github.com/iturhq/android.git",
+      "archive": "android.tar.gz",
+      "sha256": "bdb6b2ff53a8d17213964b204b7efb242bb6fca422b97aaac579233687524d42",
+      "bytes": 440920,
+      "role": "recovered source input; applicability to original attempt must be verified; no conformance pass"
+    },
+    {
+      "component": "android-oss",
+      "revision": "add12cb1559e18d91b2e9fa022f46beacec86241",
+      "origin": "https://github.com/iturhq/android-oss.git",
+      "archive": "android-oss.tar.gz",
+      "sha256": "128fc3e2ee39666a50dd08627615aa56c116d9fe58d3ea66d90261cf55a7d9cb",
+      "bytes": 401515,
+      "role": "recovered source input; applicability to original attempt must be verified; no conformance pass"
+    },
+    {
+      "component": "android-sdk",
+      "revision": "a115d06976f7716d4f3fd686c7a367d150a11dce",
+      "origin": "https://github.com/iturhq/android-sdk.git",
+      "archive": "android-sdk.tar.gz",
+      "sha256": "110b648dd9a9a36172cd1d65cb43d8401839b6a138af95c59c4ef7cba7982b1f",
+      "bytes": 147514,
+      "role": "recovered source input; applicability to original attempt must be verified; no conformance pass"
+    },
+    {
+      "component": "itur-cli",
+      "revision": "d6ceabdf98d372b9c0440d8c30346d07cd9bd34a",
+      "origin": "git@github.com:mnohe/itur-cli.git",
+      "archive": "itur-cli.tar.gz",
+      "sha256": "6dd1740c49b0b31c7884e8913bebe88db9a34aade666916b1f6782907ff6f9e5",
+      "bytes": 39780,
+      "role": "recovered source input; applicability to original attempt must be verified; no conformance pass"
+    },
+    {
+      "component": "test-tools",
+      "revision": "f8c5ad4c0ac305392550dfc23f54feeae71c108c",
+      "origin": "https://git.int.noeb.cat/itur/test-tools.git",
+      "archive": "test-tools.tar.gz",
+      "sha256": "d378f98b58b0445fece760ab9669468b82fff54deab7cc793c2a2a4cce9ae279",
+      "bytes": 78262,
+      "role": "recovered source input; applicability to original attempt must be verified; no conformance pass"
+    },
+    {
+      "component": "admin-web-historical",
+      "revision": "0d9b64ca48df0f97e765a53cccbe152ad6ebb293",
+      "origin": "git@github.com:iturhq/admin-web.git",
+      "archive": "admin-web.tar.gz",
+      "sha256": "2910e7d1c21c75d2996608d2008e63f7d1b2dc7ffd958f294b2b2a1c8ec4c040",
+      "bytes": 342732,
+      "role": "recovered source input; applicability to original attempt must be verified; no conformance pass"
+    },
+    {
+      "component": "admin-cli",
+      "revision": "6e8cd57a324a1d526eb6dd72d2444d8cac4a8a9a",
+      "origin": "https://github.com/iturhq/admin-cli.git",
+      "archive": "admin-cli.tar.gz",
+      "sha256": "693c74ca9552df7ba05bb10a158f03c2abaeb49a0e954a4b8f3217c8cc5672d2",
+      "bytes": 98813,
+      "role": "recovered source input; applicability to original attempt must be verified; no conformance pass"
+    },
+    {
+      "component": "activity-service",
+      "revision": "408f016c12da8cb5bfc268baba46a02785c41f5f",
+      "origin": "https://github.com/iturhq/activity-service.git",
+      "archive": "activity-service.tar.gz",
+      "sha256": "1a2b218e051fb32b194b23d7fe0304bb0479d00a7a4186799f4a9b53143e5288",
+      "bytes": 235928,
+      "role": "recovered source input; applicability to original attempt must be verified; no conformance pass"
+    },
+    {
+      "component": "web",
+      "revision": "c2d046a31cded035bc15810d0c1a2c191a9f3d9a",
+      "origin": "git@github.com:iturhq/web.git",
+      "archive": "web.tar.gz",
+      "sha256": "006cce19887a5aac898a41f468568816520e24f6bd24e66f0b27f4e53ccaa291",
+      "bytes": 1039633,
+      "role": "recovered source input; applicability to original attempt must be verified; no conformance pass"
+    },
+    {
+      "component": "admin-web",
+      "revision": "dc8f6ce84252699f19efb30c6fc60ff0d9cc43ad",
+      "origin": "git@github.com:iturhq/admin-web.git",
+      "archive": "admin-web-node.tar.gz",
+      "sha256": "42e23877de1006b44692507cbdd97dfb707c1faf580d4272ec7d32767e0a08e5",
+      "bytes": 486227,
+      "role": "exact retained node task input; no new conformance pass"
+    },
+    {
+      "component": "test-tools-hundred",
+      "revision": "38bafedf1a399b912f99b8529f1163eabd3580fb",
+      "origin": "ssh://git@git-ssh.int.noeb.cat:2222/itur/test-tools.git",
+      "archive": "test-tools-hundred-node.tar.gz",
+      "sha256": "b1139b9d88a02d134673a046313b4b48e8e08a802ce2d4119b8aa18c5d3556db",
+      "bytes": 51614,
+      "role": "exact retained node task input; no new conformance pass"
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+{
+  "current_owner_request": "So, which ones can you take now? I see several candidates that don't need anything from me.",
+  "authorized_scope": "Recover and validate inputs, prepare execution handoffs, and investigate runtime/session availability for the eight technical blockers. This packet does not execute queued product tasks, change acceptance, change service configuration, release holds, operate provider services, start workers, alter custody or authorize a replacement attempt.",
+  "preserved_instruction": "The owner explicitly requested this separate chat to correct the remaining queue and no further communication with the originating chat. ITUR-98E15AABFF is excluded. Preserve production, Play, paid-operation, release, messaging, Android main-thread and execution-review holds.",
+  "prior_bounded_owner_decision": "For ITUR-892908 only: one bounded logical correction attempt using gpt-6.1-sol / medium; continuations belong to that same attempt. No separate Claude verification gate. Original owner authorization must be supplied accurately to any actual worker and reviewer; this preparation packet does not prove receipt.",
+  "bounded_attempt_recorded_owner_messages": [
+    {
+      "source": "retained task ITUR-892908 step 1",
+      "text": "Authorize one bounded attempt (Recommended)"
+    },
+    {
+      "source": "retained task ITUR-892908 step 1",
+      "text": "> independent Claude verification"
+    },
+    {
+      "source": "retained task ITUR-892908 step 1",
+      "text": "This doesn't exist anymore, it should be in your notes."
+    }
+  ],
+  "bounded_attempt_execution_requirement": {
+    "model": "gpt-6.1-sol",
+    "reasoning": "medium",
+    "logical_attempts": 1,
+    "replacement_authorized": false,
+    "reviewer_receipt_required": true
+  }
+}
