@@ -40,6 +40,13 @@ android {
 
 }
 
+// The Gradle daemon's heap setting does not apply to forked test JVMs.
+// Keep map unit tests within one 512 MiB Java heap per test task.
+tasks.withType<Test>().configureEach {
+    maxParallelForks = 1
+    maxHeapSize = "512m"
+}
+
 dependencies {
     // Feature
     implementation(projects.core.domain)
