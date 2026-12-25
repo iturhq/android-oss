@@ -13,3 +13,6 @@
 local.properties
 **/.kotlin/
 google-services.json
+
+# Python bytecode of tools/
+__pycache__/

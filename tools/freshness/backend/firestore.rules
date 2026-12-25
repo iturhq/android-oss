@@ -1,0 +1,38 @@
+rules_version = '2';
+
+// Test fixture for the location-freshness harness. It is not a deployment reference.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+    function isMember(activityId) {
+      let activity = get(/databases/$(database)/documents/activities/$(activityId)).data;
+      return request.auth.uid == activity.organizerId || request.auth.uid in activity.participantIds;
+    }
+
+    match /activities/{activityId} {
+      allow read: if signedIn();
+      allow write: if false;
+
+      match /{subcollection}/{document} {
+        allow read: if signedIn() && isMember(activityId);
+        allow write: if false;
+      }
+    }
+    match /users/{userId} {
+      allow read: if signedIn();
+      allow write: if false;
+    }
+    match /locations/{locationId} {
+      allow read: if signedIn()
+        && (resource.data.userId == request.auth.uid || isMember(resource.data.activityId));
+      allow create: if signedIn() && request.resource.data.userId == request.auth.uid
+        && isMember(request.resource.data.activityId);
+      allow update: if signedIn() && resource.data.userId == request.auth.uid
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.activityId == resource.data.activityId;
+      allow delete: if signedIn() && resource.data.userId == request.auth.uid;
+    }
+  }
+}

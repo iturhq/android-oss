@@ -121,6 +121,8 @@ The `local` flavour connects to the Firebase Emulator Suite for full-system test
 ./gradlew connectedAndroidTest
 ```
 
+[`tools/freshness`](tools/freshness/README.adoc) measures how quickly one participant's position appears on another's map, with two copies of the app on two emulators.
+
 ## Code style
 
 Spotless enforces KTLint formatting and the project copyright header on every

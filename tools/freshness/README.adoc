@@ -1,0 +1,99 @@
+= Location-freshness harness
+
+Measures how long a participant's new position takes to appear on another member's map, between
+two copies of this application on two emulators. It correlates every position individually and
+counts the late and the missing ones.
+
+A run with `local` uses Firebase emulators. It shows that the harness and the application work
+together; it says nothing about a deployed system. A run with `deployed` measures one.
+
+== How it works
+
+`measure.py` starts two emulators and gives the _sharer_ a new simulated GPS position at a fixed
+interval. The driver in `app/src/androidTest/.../freshness` runs on both devices. It signs in
+anonymously, joins the activity, opens the unmodified application and, on the viewer's device,
+presses the button that keeps the map on the viewer.
+
+At the end, also after a failure or Ctrl+C, the driver presses the application's exit button. It then
+removes the positions and the membership that are left, whatever the application did, and deletes
+its account.
+
+[cols="1,3"]
+|===
+|Start of the measurement |The timestamp of the location fix on the sharer's device.
+|End of the measurement |The end of the first screen capture on the viewer's device that shows the marker at that position.
+|Correlation |Each position is a cell of a 5 m grid. Three known positions calibrate where cells are on the screen.
+|Clocks |Each device's boot clock is read before and after the run and converted to host time. The error of that conversion is added to every latency.
+|===
+
+Latencies are therefore upper bounds. The base map is a plain white style that is answered on the
+device: it needs no map key, sends no map traffic, and does not take part in the measurement.
+
+== Prerequisites
+
+* Python 3.11 or later, without packages, and `ANDROID_HOME` with the emulator, build tools and the
+  image `system-images;android-35;google_apis;x86_64`. The host needs KVM.
+* For `local`: Node.js 24, a current Firebase CLI, and the Java version that the CLI asks for.
+* Free ports: 5570 to 5573 and 5147; for `local` also 4400, 4500, 5001, 8080 and 9099.
+
+Everything the harness creates is in the ignored directory `build/freshness`. It has its own ADB
+server and stops only the emulators it started.
+
+== Qualify it locally
+
+[source,shell]
+----
+./gradlew :app:assembleLocalDebug :app:assembleLocalDebugAndroidTest \
+    -PfirebasePerformanceInstrumentationEnabled=false
+python3 -m unittest discover -s tools/freshness
+python3 tools/freshness/measure.py local
+python3 tools/freshness/measure.py local --stall 10:25       # must count missing positions
+python3 tools/freshness/measure.py local --positions 3 --interval 25 --stall 24:22   # must count a late one
+python3 tools/freshness/measure.py local --no-viewer-fixes   # only the periodic refresh remains
+----
+
+The Gradle property is needed because the `local` flavour does not contain the performance library
+that the Firebase plugin otherwise calls from every map request.
+
+`--backend DIRECTORY` replaces the fixture in `backend/`, for example to run against the security
+rules of a deployment. The fixture lets every member read the profiles of the others, which the
+application needs to show their positions; a deployment may not.
+
+== Measure a deployed test project
+
+WARNING: This sends traffic to a hosted project and creates two anonymous accounts in it. Use a test
+project, and get permission for the traffic first.
+
+. Put the test project's `google-services.json` in `app/`, where Git ignores it, and build
+  `:app:assembleProdDebug :app:assembleProdDebugAndroidTest`.
+. Have an operator prepare an ongoing activity with room for two participants.
+. Run it with the project and the activity spelled out:
++
+[source,shell]
+----
+python3 tools/freshness/measure.py deployed --project PROJECT --activity ACTIVITY \
+    --positions 200 --confirm-hosted-traffic
+----
+
+The harness refuses to start when the build targets another project. It cannot remove what only the
+backend may write: the operator removes the activity, and the user records of the two `accounts` in
+`result.json`.
+
+== Read the result
+
+`result.json` has the verdict. `timeline.json`, the device events, the logs and a final screenshot
+are next to it, in `build/freshness/runs`. The exit status is 0 for a valid measurement and 2 for an
+invalid one, whatever the verdict.
+
+[cols="1,3"]
+|===
+|`on_time`, `late` |The position itself appeared within, or after, 15 seconds.
+|`missing` |The device obtained the position, but it never appeared.
+|`not_obtained` |The device did not report the simulated position, so it does not count.
+|`on_time_share` |`on_time` divided by `on_time`, `late` and `missing`. `meets_target` compares it with 95%.
+|`same_or_newer_on_time_share` |The same, but a newer position also counts. The backend keeps only the
+latest position, so a viewer who refreshes less often than the sharer moves skips some.
+|`application_exit_completed` |Whether the application itself returned to the idle map when it left.
+|`problems` |Why a run is not valid, such as gaps in the screen captures or data left behind. If the
+sharer never appears on the viewer's map, there is nothing to time: the run stops and says so here.
+|===

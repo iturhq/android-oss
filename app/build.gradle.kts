@@ -44,7 +44,7 @@ android {
         versionCode = 2
         versionName = "0.1.3"
 
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        testInstrumentationRunner = "cat.itur.app.freshness.FreshnessRunner"
         buildConfigField("String", "MAPLIBRE_API_KEY", "\"$apiKey\"")
         // Application-owned configuration injected into reusable modules (feature:map, core:auth)
         // via AppConfigModule, rather than those modules embedding it themselves.
@@ -131,6 +131,13 @@ dependencies {
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.ui.test.junit4)
+    // Two-client location-freshness driver (tools/freshness).
+    androidTestImplementation(platform(libs.firebase.bom))
+    androidTestImplementation(libs.firebase.auth)
+    androidTestImplementation(libs.firebase.firestore.ktx)
+    androidTestImplementation(libs.firebase.functions)
+    androidTestImplementation(libs.androidx.test.uiautomator)
+    androidTestImplementation(libs.okhttp)
 
     debugImplementation(libs.androidx.ui.tooling)
     debugImplementation(libs.androidx.ui.test.manifest)
