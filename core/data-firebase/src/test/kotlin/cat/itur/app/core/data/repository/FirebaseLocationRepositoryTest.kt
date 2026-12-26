@@ -13,6 +13,7 @@ import com.google.firebase.firestore.CollectionReference
 import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.GeoPoint
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.QuerySnapshot
@@ -22,6 +23,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
 import io.mockk.verify
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import java.util.Date
 import kotlin.test.Test
@@ -153,6 +155,64 @@ class FirebaseLocationRepositoryTest {
         assertFailsWith<RuntimeException> { repository.getForActivity(ACTIVITY_ID) }
         Unit
     }
+
+    @Test
+    fun `GIVEN the profile lookup is refused WHEN getting locations for an activity THEN every position keeps the placeholder name`() = runBlocking {
+        val otherUserId = UserId("user2")
+        givenStoredPositions(
+            storedPosition(USER_ID, GeoPoint(51.4, -0.2)),
+            storedPosition(otherUserId, GeoPoint(51.6, -0.3)),
+        )
+        coEvery { userRepository.getAll(listOf(USER_ID, otherUserId)) } throws permissionDenied()
+
+        val result = repository.getForActivity(ACTIVITY_ID)
+
+        assertEquals(listOf(USER_ID, otherUserId), result.map { it.userId })
+        assertEquals(listOf("<Not available>", "<Not available>"), result.map { it.userName })
+        assertEquals(listOf(51.4 to -0.2, 51.6 to -0.3), result.map { it.location.latitude to it.location.longitude })
+    }
+
+    @Test
+    fun `GIVEN the profile lookup is cancelled WHEN getting locations for an activity THEN the cancellation propagates`() = runBlocking {
+        givenStoredPositions(
+            storedPosition(USER_ID, GeoPoint(51.4, -0.2)),
+        )
+        coEvery { userRepository.getAll(listOf(USER_ID)) } throws CancellationException("left the map")
+
+        assertFailsWith<CancellationException> { repository.getForActivity(ACTIVITY_ID) }
+        Unit
+    }
+
+    @Test
+    fun `GIVEN the position read is refused WHEN getting locations for an activity THEN the refusal propagates`() = runBlocking {
+        val query = mockk<Query>()
+        every { locationsCollection.whereEqualTo("activityId", ACTIVITY_ID.value) } returns query
+        every { query.get() } returns failedTask(permissionDenied())
+
+        val failure = assertFailsWith<FirebaseFirestoreException> { repository.getForActivity(ACTIVITY_ID) }
+
+        assertEquals(FirebaseFirestoreException.Code.PERMISSION_DENIED, failure.code)
+        coVerify(exactly = 0) { userRepository.getAll(any()) }
+    }
+
+    private fun givenStoredPositions(vararg positions: ParticipantLocationDTO) {
+        val query = mockk<Query>()
+        every { locationsCollection.whereEqualTo("activityId", ACTIVITY_ID.value) } returns query
+        val querySnapshot = mockk<QuerySnapshot>()
+        every { querySnapshot.toObjects(ParticipantLocationDTO::class.java) } returns positions.toList()
+        every { query.get() } returns successfulTask(querySnapshot)
+    }
+
+    private fun storedPosition(userId: UserId, position: GeoPoint) = ParticipantLocationDTO(
+        activityId = ACTIVITY_ID.value,
+        userId = userId.value,
+        location = position,
+    )
+
+    private fun permissionDenied() = FirebaseFirestoreException(
+        "PERMISSION_DENIED: Missing or insufficient permissions.",
+        FirebaseFirestoreException.Code.PERMISSION_DENIED,
+    )
 
     // --- removeForActivity ---
 

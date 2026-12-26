@@ -17,6 +17,7 @@ import com.google.firebase.Timestamp
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.GeoPoint
 import dagger.Lazy
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
@@ -53,7 +54,15 @@ constructor(
         val namesById = if (userIds.isEmpty()) {
             emptyMap()
         } else {
-            userRepository.getAll(userIds).associateBy { it.id }
+            runCatching {
+                userRepository.getAll(userIds).associateBy { it.id }
+            }.getOrElse { failure ->
+                if (failure is CancellationException) throw failure
+                // Profiles only supply names. A participant can be allowed to read the positions of
+                // an activity without being allowed to read the other participants' profiles.
+                Log.w("FirestoreLocationRepo", "Participant profiles unavailable; using fallback names", failure)
+                emptyMap()
+            }
         }
 
         return@withContext dtoList.map {
